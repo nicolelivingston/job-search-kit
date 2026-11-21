@@ -3,9 +3,8 @@ whose excluded-industries list has "military" or "defense", lines such as
 "including military members and their spouses", "military leave", and
 "military service" no longer drop a posting at the first industry check or
 close it at the hard rules. Real defense work still does, and the
-equal-opportunity paragraph stays ignored as before. Ported from the personal
-system (first gate Nov 16, fit scoring v4.9 Nov 17, 2026; NIC-43). Every
-posting here is made up. No network.
+equal-opportunity paragraph stays ignored as before. Every posting here is
+made up. No network.
     python3 app/agent/agent_tests/test_military_lines.py
 """
 import inspect

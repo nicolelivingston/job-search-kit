@@ -40,7 +40,7 @@ listed here.
 | Are you open to managing people (direct reports)? | `fit_scoring.HARD_RULES` (include or leave out `people-manager`) | Yes leaves the rule out |
 | On-call or after-hours duty? Contract roles? | `fit_scoring.HARD_RULES` (`on-call`, `contract`) | Each can be turned off |
 | Most travel you'd accept? | `fit_scoring.TRAVEL_SKIP_PCT` | Lower amounts ask instead of skip |
-| Industries you won't work in, and any exceptions? | `agent.EXCLUDE_KEYWORDS`, `agent.DOMAIN_REJECT_KEYWORDS`, `fit_scoring.EXCLUDED_INDUSTRY_RE`, `fit_scoring.EXCLUDED_COMPANIES`, `agent.INDUSTRY_EXCEPTION_KEYWORDS`, `fit_scoring.INDUSTRY_EXCEPTION_RE`, `fit_scoring.EXCLUDED_INDUSTRY_LABEL`, `agent.ASK_FLAG_LABEL` | The lists hold any excluded industry; the label is the reason shown on a skip |
+| Industries you won't work in, and any exceptions? | `agent.EXCLUDE_KEYWORDS`, `agent.DOMAIN_REJECT_KEYWORDS`, `agent.DOMAIN_REJECT_MIN_MENTIONS`, `fit_scoring.EXCLUDED_INDUSTRY_RE`, `fit_scoring.EXCLUDED_COMPANIES`, `agent.INDUSTRY_EXCEPTION_KEYWORDS`, `fit_scoring.INDUSTRY_EXCEPTION_RE`, `fit_scoring.EXCLUDED_INDUSTRY_LABEL`, `agent.ASK_FLAG_LABEL` | The lists hold any excluded industry; the label is the reason shown on a skip. `DOMAIN_REJECT_MIN_MENTIONS` (default 2): a domain word in the title drops a posting; in the description the same word has to appear this many times |
 | Skip companies weak on both time off and health benefits? | `fit_scoring.BENEFITS_RULES` | On by default |
 
 ### 4. Pay
