@@ -112,7 +112,10 @@ SENT_COLS = ["Date Applied", "Status", "Company", "Role", "Outcome Type", "Outco
 
 SNAPSHOT_FILE = _ks_data_dir() / "tracker_snapshot.md"
 SNAPSHOT_COLS = ["Role Fit Score", "Research Tier", "Overall Verdict", "Company", "Role", "Posted Date",
-                 "Pay Basis", "Base Salary", "Status", "Job Posting"]
+                 "Pay Basis", "Base Salary", "Status", "Job Posting", "id"]
+# Each row ends with its full row id, so a chat session can do its one
+# targeted fetch without searching the tracker for the row first.
+SNAPSHOT_SENT_COLS = SENT_COLS + ["id"]
 
 
 def write_snapshot(open_pages=None, sent_pages=None):
@@ -133,11 +136,12 @@ def write_snapshot(open_pages=None, sent_pages=None):
     with contextlib.redirect_stdout(buf):
         print(f"# Tracker snapshot, {datetime.now().isoformat(timespec='minutes')}")
         print("Written by the local agent after each run. Notion is the live view; this is the cheap one.")
-        print("Rows edited since the last run are not reflected. Verify a row with one targeted fetch before writing to it.\n")
+        print("Rows edited since the last run are not reflected. Verify a row with one targeted fetch before writing to it "
+              "(the id column is the row id).\n")
         print(f"## Open rows ({len(open_rows)}), by fit")
         table(open_rows, SNAPSHOT_COLS)
         print(f"\n## Sent ({len(sent_rows)}), newest first")
-        table(sent_rows, SENT_COLS)
+        table(sent_rows, SNAPSHOT_SENT_COLS)
     text = buf.getvalue()
     try:
         SNAPSHOT_FILE.write_text(text)

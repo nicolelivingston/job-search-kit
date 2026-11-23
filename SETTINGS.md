@@ -37,7 +37,7 @@ listed here.
 ### 3. Rules that rule a job out
 | Question | Settings | Notes |
 |---|---|---|
-| Are you open to managing people (direct reports)? | `fit_scoring.HARD_RULES` (include or leave out `people-manager`) | Yes leaves the rule out |
+| Are you open to managing people (direct reports)? | `fit_scoring.HARD_RULES` (include or leave out `people-manager`) | Yes leaves the rule out. A match the posting negates ("no direct reports", "people management is not required") doesn't count. Settings version 6 added player-coach roles and a team that reports to you to the rule; the kit adds them to an older folder on its next run |
 | On-call or after-hours duty? Contract roles? | `fit_scoring.HARD_RULES` (`on-call`, `contract`) | Each can be turned off |
 | Most travel you'd accept? | `fit_scoring.TRAVEL_SKIP_PCT` | Lower amounts ask instead of skip |
 | Industries you won't work in, and any exceptions? | `agent.EXCLUDE_KEYWORDS`, `agent.DOMAIN_REJECT_KEYWORDS`, `fit_scoring.EXCLUDED_INDUSTRY_RE`, `fit_scoring.EXCLUDED_COMPANIES`, `agent.INDUSTRY_EXCEPTION_KEYWORDS`, `fit_scoring.INDUSTRY_EXCEPTION_RE`, `fit_scoring.EXCLUDED_INDUSTRY_LABEL`, `agent.ASK_FLAG_LABEL` | The lists hold any excluded industry; the label is the reason shown on a skip |
@@ -111,6 +111,8 @@ These live in `preferences.json`. The Claude plugin reads them every session (th
 | `fit_scoring.FRESHNESS_BANDS` | this week +5, two weeks +3, a month 0, 31 to 60 days -5, 61 to 90 days -10, over 90 days -15 | Score points by posting age: a list of (up to this many days, points, note), the last with no day limit. A bonus counts before the score caps; a deduction is taken after them and after the fit label is decided, so an old posting sinks even when it's capped, and age alone never changes its label. Change the day counts or points here. Settings version 5 split the kit's last band at 90 days; the kit updates an older folder on its next run unless its bands were changed |
 | `fit_scoring.DOMAIN_GUESS` | true | When a posting's company has no field set, guess the field from the posting's words. Turn it off once your Companies rows carry fields: benefits text ("401(k)") can make a guess land on a finance field |
 | `fit_scoring.ONE_MISS_STRONG_MIN` | 80 | A posting missing one requirement is still Strong fit when its score before the cap is at least this |
+| `fit_scoring.STRETCH` | off | `{"pay_min": null, "misses": 2, "cap": 59, "remote_only": true}`. Set `pay_min` to turn it on: a posting with exactly `misses` missing requirements that pays at least `pay_min` base (and is known to be remote, when `remote_only`) is capped at `cap` and labeled "Possible fit, stretch" instead of sinking with the Poor fits. Applying is still not recommended, and the label says so |
+| `fit_scoring.LANE` | off | `{"points": 0, "label": "lane", "domains": [], "title_words": [], "text_words": [], "min_text_hits": 2}`. A lane is a kind of work you most want. When `points` is set, a posting earns them before the score caps when its company carries one of `domains` (field names from `DOMAIN_SCORES`), its title has one of `title_words`, or it names at least `min_text_hits` different `text_words`. Caps still win |
 | `fit_scoring.ADJACENT_DOMAINS` | empty | Field names (from `DOMAIN_SCORES`) close to your current job's field; their companies get the middle confidentiality tier when tailoring (Tier 2). `SAME_DOMAINS` is asked in setup; everything else is Tier 3 |
 | `fit_scoring.TIER_PRECEDENTS` | empty | `{"$dict": [[1, ["company name", ...]], [2, [...]]]}`: companies given a confidentiality tier by name, checked before their field (for example your employer's direct competitors) |
 | `presend_gate.FLAG_EM_DASH` | false | Flag em dashes on a resume or letter, for users who avoid them |
@@ -120,6 +122,7 @@ These live in `preferences.json`. The Claude plugin reads them every session (th
 | `fit_scoring.DRAG_DOMAINS` | empty | Field names that pull a mixed company's field points down by 6 when it also carries a better field |
 | `agent.NETCHECK_URLS` | three public job-board hosts | Probed before a run; when none answers, the run is skipped and the next scheduled run retries |
 | `agent.FRESH_ALERT_DAYS` | 2 | How new a top-tier posting must be to send an alert |
+| `agent.MISSED_RUNS_ALERT` | one day's runs | How many scheduled runs in a row can be missed (the computer off or asleep) before the next run tells you, once per gap, and the digest names it. The default is the number of runs in your daily schedule |
 | `agent.AUTO_FOLLOW_MAX` | 60 | The most company boards the daily check follows on its own (your own picks don't count) |
 | `agent.AUTO_FOLLOW_PER_RUN` | 8 | How many companies the full daily run looks up a board for; the rest wait for the next day |
 | `agent.AUTO_FOLLOW_STALE_DAYS` | 90 | A board the kit found is dropped after this many days with no opening on your title list (it can be found again later) |
@@ -129,6 +132,7 @@ These live in `preferences.json`. The Claude plugin reads them every session (th
 | `agent.GHOST_FLAG_IDS`, `agent.GHOST_FLAG_LOCATIONS`, `agent.GHOST_SKIP_IDS` | 2, 4, 4 | Thresholds for postings sprayed across many locations or reposted under new IDs |
 | `invariants.TRACKING_STARTS` | setup date | Revision and cycle-time tracking starts here |
 | `invariants.BOARD_DARK_DAYS`, `invariants.BOARD_DARK_MIN` | 3, 5 | A followed company's board that once listed at least 5 postings and has shown none for 3 days is reported (the company has likely moved its jobs to another site), as is a board that has failed on every run for 3 days. You get one notification and a banner on the tracker page per board |
+| `invariants.BOARD_SMALL_DARK_DAYS` | 14 | A board that listed fewer than `BOARD_DARK_MIN` postings and has shown none for this many days is noted in the run report (a small board can just be empty, so there is no notification) |
 | `invariants.BOARD_NEVER_DAYS`, `invariants.ZERO_OK_DAYS` | 7, 30 | A board that has never returned a posting in 7 days of runs is noted in the run report. If you checked the careers page and it really is empty, add `"zero_ok": "YYYY-MM-DD"` to that company's entry in `ats_tools.CONFIRMED_COMPANIES`; that quiets it for 30 days |
 | `health.WEEKLY_TARGET` | 3 | Applications a week you're aiming for, drawn on the Health page (0 hides the line). Changed on the Health page under Your targets |
 | `health.CONTACTS_TARGET` | 2 | Contact touches a week you're aiming for, counted from the Last touch dates on the Contacts page (0 hides the tile) |

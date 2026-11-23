@@ -92,7 +92,7 @@ def app_settings():
 # and add a step to MIGRATIONS that brings the previous version forward. A
 # brand-new setting needs no bump: read it with a default
 # (setting(..., default=...)) so older folders keep working unchanged.
-SETTINGS_VERSION = 5
+SETTINGS_VERSION = 6
 
 
 def _v0_to_v1(files):
@@ -187,9 +187,33 @@ def _v4_to_v5(files):
     return ["postings open more than 90 days now lose 15 points for age (10 between 61 and 90 days)"]
 
 
+PEOPLE_MANAGER_V6 = ("~\\bplayer[-/ ]?coach(es)?\\b",
+                     "~\\bteam of \\w+( \\w+)? reporting (directly )?(to|into) you\\b")
+
+
+def _v5_to_v6(files):
+    """Fit scoring v4.4: the people-manager rule also covers player-coach roles
+    and a team that reports to you. A folder keeps its own copy of the rule,
+    so the two phrases are added to it. A folder without the rule (the user is
+    open to managing people) is left alone."""
+    rules = files.get("criteria.json", {}).get("fit_scoring", {}).get("HARD_RULES", [])
+    for h in rules if isinstance(rules, list) else []:
+        t = h.get("$tuple") if isinstance(h, dict) else None
+        if not (isinstance(t, list) and len(t) > 1 and t[0] == "people-manager"):
+            continue
+        phrases = t[1].get("$rx") if isinstance(t[1], dict) else None
+        if not isinstance(phrases, list):
+            continue
+        new = [p for p in PEOPLE_MANAGER_V6 if p not in phrases]
+        if new:
+            phrases.extend(new)
+            return ["the people-manager rule now also covers player-coach roles and a team that reports to you"]
+    return []
+
+
 # from_version: step(files) -> list of plain-words changes. A step edits
 # `files` ({"criteria.json": {...}, ...}, the folder's JSON files) in memory.
-MIGRATIONS = {0: _v0_to_v1, 1: _v1_to_v2, 2: _v2_to_v3, 3: _v3_to_v4, 4: _v4_to_v5}
+MIGRATIONS = {0: _v0_to_v1, 1: _v1_to_v2, 2: _v2_to_v3, 3: _v3_to_v4, 4: _v4_to_v5, 5: _v5_to_v6}
 
 
 def folder_settings_version(folder=None):

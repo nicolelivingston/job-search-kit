@@ -75,8 +75,9 @@ class OldSettings(unittest.TestCase):
     def test_update_brings_a_v0_folder_forward(self):
         """v0.1.0 folders reach the current version: the v2 step removes the two
         retired 48-hour-rule settings, the v3 step the unused remote.co feed,
-        the v4 step adds the new remote-with-a-catch phrases, and the v5 step
-        adds the 90-day age band (after one backup), and nothing else changes."""
+        the v4 step adds the new remote-with-a-catch phrases, the v5 step
+        adds the 90-day age band, and the v6 step adds the player-coach
+        phrases (after one backup), and nothing else changes."""
         for which in ("template", "priya"):
             s = self.folder(which)
             before = {f.name: f.read_bytes() for f in s.iterdir()}
@@ -85,9 +86,10 @@ class OldSettings(unittest.TestCase):
             with self.subTest(settings=which):
                 self.assertIsNone(warning)
                 self.assertEqual(calls, [1])
-                self.assertEqual(len(changes), 5, changes)
+                self.assertEqual(len(changes), 6, changes)
                 self.assertTrue(all(any(k in c for k in ("ASK_EXPIRY_DAYS", "NO_DECISION_VERDICT", "REMOTE_CO_FEEDS",
-                                                         "remote-with-a-catch", "more than 90 days")) for c in changes))
+                                                         "remote-with-a-catch", "more than 90 days", "player-coach"))
+                                    for c in changes))
                 after = {f.name: f.read_bytes() for f in s.iterdir()}
                 self.assertEqual({n for n in before if before[n] != after.get(n)}, {"criteria.json", "app.json"})
                 agent = json.loads((s / "criteria.json").read_text())["agent"]
@@ -159,6 +161,28 @@ class Versions(unittest.TestCase):
             self.assertEqual(kit_settings.MIGRATIONS[4](other), [])
             self.assertEqual(json.dumps(other, sort_keys=True), before)
 
+    def test_v6_adds_the_player_coach_phrases(self):
+        mine = ["direct reports", "my own phrase"]
+        files = {"criteria.json": {"fit_scoring": {"HARD_RULES": [
+            {"$tuple": ["contract", {"$rx": ["1099"]}, "skip", "Contract or temporary"]},
+            {"$tuple": ["people-manager", {"$rx": list(mine)}, "skip", "People-manager role (direct reports)"]}]}}}
+        changes = kit_settings.MIGRATIONS[5](files)
+        self.assertEqual(len(changes), 1)
+        self.assertIn("player-coach", changes[0])
+        rules = {h["$tuple"][0]: h["$tuple"][1]["$rx"] for h in files["criteria.json"]["fit_scoring"]["HARD_RULES"]}
+        self.assertEqual(rules["people-manager"], mine + list(kit_settings.PEOPLE_MANAGER_V6))
+        self.assertEqual(rules["contract"], ["1099"])
+        self.assertEqual(kit_settings.MIGRATIONS[5](files), [])   # a second run changes nothing
+        # a user open to managing people has no such rule: nothing is added
+        for other in ({"criteria.json": {"fit_scoring": {"HARD_RULES": [{"$tuple": ["contract", {"$rx": ["1099"]}, "skip", "x"]}]}}},
+                      {"criteria.json": {"fit_scoring": {}}}, {}):
+            before = json.dumps(other, sort_keys=True)
+            self.assertEqual(kit_settings.MIGRATIONS[5](other), [])
+            self.assertEqual(json.dumps(other, sort_keys=True), before)
+        import re
+        for p in kit_settings.PEOPLE_MANAGER_V6:
+            re.compile(p[1:])
+
     def test_template_carries_the_current_version(self):
         self.assertEqual(kit_settings.folder_settings_version(KIT / "templates" / "settings"),
                          kit_settings.SETTINGS_VERSION)
@@ -170,7 +194,7 @@ class Versions(unittest.TestCase):
         # Renaming or removing a setting breaks older folders unless a migration
         # moves it. Bump SETTINGS_VERSION, add the step, then update this baseline.
         gone = keys(OLD / "template") - keys(KIT / "templates" / "settings")
-        if kit_settings.SETTINGS_VERSION == 5:
+        if kit_settings.SETTINGS_VERSION in (5, 6):   # v6 only adds phrases
             self.assertEqual(gone, {f"criteria.json:agent.{k}" for k in kit_settings.RETIRED_V2}
                              | {"criteria.json:board_feeds.REMOTE_CO_FEEDS"},
                              "settings removed or renamed since v0.1.0 without a migration")

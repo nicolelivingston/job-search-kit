@@ -83,7 +83,7 @@ class DailyFilter(unittest.TestCase):
                 self.assertIsNone(agent.role_type_rejection_reason(title), title)
 
     def test_log_says_why(self):
-        src = inspect.getsource(agent.main)
+        src = inspect.getsource(agent._run)
         self.assertIn('"Not written: %r @ %r: %s"', src)
         self.assertIn("(logger.info if key else logger.debug)", src)
 

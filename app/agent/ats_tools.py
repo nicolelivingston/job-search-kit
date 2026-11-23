@@ -72,44 +72,83 @@ FETCH_ATTEMPTS = int(os.environ.get("FETCH_ATTEMPTS", "2"))
 FETCH_TIMEOUT = float(os.environ.get("FETCH_TIMEOUT", "30"))
 
 
-def run_concurrently(named_fns, workers=None, budget=None, label="source"):
+# The budget for one top-level source (all company boards, all feeds,
+# Remotive, RemoteOK, LinkedIn alerts) and so for the whole fetch stage,
+# since the sources run side by side. The company boards stop themselves
+# FETCH_STAGE_SLACK seconds earlier and hand back what they have, so a few
+# hanging boards can't cost the run every board.
+FETCH_STAGE_BUDGET = float(os.environ.get("FETCH_STAGE_BUDGET", "600"))
+FETCH_STAGE_SLACK = 30
+
+
+def run_concurrently(named_fns, workers=None, budget=None, label="source", total=None):
     """Run [(name, fn)] on daemon threads, at most `workers` at a time, and
     return {name: (result or None, seconds, error or None)} in input order.
-    A fn that overruns `budget` seconds is reported as a timeout and left to
-    die with the process; its result is dropped. Exceptions are caught and
-    reported, never raised."""
+    A fn still running `budget` seconds after it started is reported as a
+    timeout and left to die with the process; its result is dropped and its
+    worker slot goes to the next source. `total`, when given, is the budget
+    for the whole call: whatever is unfinished then is reported the same way.
+    Exceptions are caught and reported, never raised.
+
+    The budget used to be one deadline for the whole batch (`budget` times
+    the number of batches), so one hanging board could hold a run for twenty
+    minutes while the log said "abandoned after 90s", and as many hanging
+    boards as workers would have lost every board queued behind them. The
+    clock is time.monotonic, which doesn't count time asleep on most
+    systems, so a run that sleeps mid-fetch picks up where it was."""
     import threading
     workers = workers or FETCH_WORKERS
     budget = budget if budget is not None else FETCH_SOURCE_BUDGET
-    out = {}
-    gate = threading.Semaphore(workers)
-    done = {}
+    clock = time.monotonic
+    names = [name for name, _fn in named_fns]
+    out, started = {}, {}
+    lock = threading.Lock()
+    slots = threading.Semaphore(workers)
+    wake = threading.Event()
 
     def runner(name, fn):
-        t0 = time.time()
+        slots.acquire()
+        with lock:
+            if name in out:              # given up on while it waited for a slot
+                slots.release()
+                return
+            started[name] = clock()
         try:
-            with gate:
-                res = fn()
-            out[name] = (res, round(time.time() - t0, 1), None)
+            res, err = fn(), None
         except Exception as e:   # noqa: BLE001
-            out[name] = (None, round(time.time() - t0, 1), e)
-        finally:
-            done[name].set()
+            res, err = None, e
+        with lock:
+            if name in out:              # abandoned mid-flight; its slot was already handed on
+                return
+            out[name] = (res, round(clock() - started[name], 1), err)
+        slots.release()
+        wake.set()
 
-    threads = []
     for name, fn in named_fns:
-        done[name] = threading.Event()
-        t = threading.Thread(target=runner, args=(name, fn), daemon=True, name=f"fetch:{name}")
-        t.start()
-        threads.append(t)
-    # One deadline for the whole batch: a slow source holds a worker slot, so
-    # the batch budget grows with the number of batches, not per source.
-    deadline = time.time() + budget * max(1, -(-len(named_fns) // workers))
-    for name, _fn in named_fns:
-        remaining = max(0.0, deadline - time.time())
-        if not done[name].wait(timeout=remaining):
-            out[name] = (None, round(budget, 1), TimeoutError(f"{label} still running after {budget:.0f}s; abandoned"))
-    return {name: out[name] for name, _fn in named_fns}
+        threading.Thread(target=runner, args=(name, fn), daemon=True, name=f"fetch:{name}").start()
+    t0 = clock()
+    while True:
+        with lock:
+            now = clock()
+            out_of_time = total is not None and now - t0 >= total
+            for name in names:
+                if name in out:
+                    continue
+                if name in started and now - started[name] >= budget:
+                    out[name] = (None, round(now - started[name], 1),
+                                 TimeoutError(f"{label} still running after {budget:.0f}s; abandoned"))
+                    slots.release()
+                elif out_of_time and name in started:
+                    out[name] = (None, round(now - started[name], 1),
+                                 TimeoutError(f"{label} still running when the {total:.0f}s stage budget ran out; abandoned"))
+                    slots.release()
+                elif out_of_time:
+                    out[name] = (None, 0.0, TimeoutError(f"{label} not started within the {total:.0f}s stage budget; skipped"))
+            if len(out) >= len(set(names)):
+                break
+        wake.wait(0.05)
+        wake.clear()
+    return {name: out[name] for name in names}
 
 
 def request_with_retry(request_fn, url, attempts=3, **kwargs):
@@ -505,7 +544,7 @@ def fetch_workday(tenant, instance, board):
 
     while total is None or offset < total:
         resp = request_with_retry(
-            requests.post, url, headers=headers, timeout=60,
+            requests.post, url, headers=headers, timeout=FETCH_TIMEOUT, attempts=FETCH_ATTEMPTS,   # the shared settings, like every other board
             json={"appliedFacets": {}, "limit": limit, "offset": offset, "searchText": ""},
         )
         resp.raise_for_status()
@@ -682,7 +721,7 @@ def fetch_all_confirmed():
         if not _on(company):
             print(f"  {company['name']}: skipped (Workday board is off; turn it on in Setup if you want it read)", file=sys.stderr)
     results = run_concurrently([(c["name"], (lambda c=c: _fetch_company(c))) for c in companies if _on(c)],
-                               label="board")
+                               label="board", total=max(FETCH_SOURCE_BUDGET, FETCH_STAGE_BUDGET - FETCH_STAGE_SLACK))
     all_jobs, failed, slow = [], [], []
     for company in companies:
         if not _on(company):

@@ -27,7 +27,7 @@ from email.utils import parsedate_to_datetime
 
 import requests
 
-from ats_tools import request_with_retry
+from ats_tools import request_with_retry, FETCH_TIMEOUT, FETCH_ATTEMPTS   # the feeds use the shared fetch settings
 
 import sys as _ua_sys, os as _ua_os
 _ua_sys.path.insert(0, _ua_os.path.dirname(_ua_os.path.dirname(_ua_os.path.abspath(__file__))))
@@ -132,7 +132,7 @@ def fetch_weworkremotely():
     jobs = []
     for url in WWR_FEEDS:
         try:
-            resp = request_with_retry(requests.get, url, headers=HEADERS, timeout=60)
+            resp = request_with_retry(requests.get, url, headers=HEADERS, timeout=FETCH_TIMEOUT, attempts=FETCH_ATTEMPTS)
             resp.raise_for_status()
             jobs.extend(_parse_rss(resp.text, "We Work Remotely", "wwr"))
         except (requests.RequestException, ET.ParseError, ValueError) as e:
@@ -185,7 +185,7 @@ def fetch_himalayas(pages=3, limit=100):
     for page in range(pages):
         try:
             resp = request_with_retry(requests.get, HIMALAYAS_API, headers=HEADERS,
-                                      params={"limit": limit, "offset": page * limit}, timeout=60)
+                                      params={"limit": limit, "offset": page * limit}, timeout=FETCH_TIMEOUT, attempts=FETCH_ATTEMPTS)
             resp.raise_for_status()
             batch = _parse_himalayas(resp.json())
         except (requests.RequestException, ValueError) as e:
@@ -231,7 +231,7 @@ def _parse_working_nomads(payload):
 
 def fetch_working_nomads():
     try:
-        resp = request_with_retry(requests.get, WORKING_NOMADS_API, headers=HEADERS, timeout=60)
+        resp = request_with_retry(requests.get, WORKING_NOMADS_API, headers=HEADERS, timeout=FETCH_TIMEOUT, attempts=FETCH_ATTEMPTS)
         resp.raise_for_status()
         return _parse_working_nomads(resp.json())
     except (requests.RequestException, ValueError) as e:

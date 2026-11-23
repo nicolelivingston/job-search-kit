@@ -183,7 +183,9 @@
               "performance reviews",
               "~manag(e|ing|ement of) (a |the )?team of",
               "~hire,? (coach|mentor|develop|and grow) (a|the|your) team",
-              "~build and (lead|grow|scale) (a|the|your) team"
+              "~build and (lead|grow|scale) (a|the|your) team",
+              "~\\bplayer[-/ ]?coach(es)?\\b",
+              "~\\bteam of \\w+( \\w+)? reporting (directly )?(to|into) you\\b"
             ]
           },
           "skip",

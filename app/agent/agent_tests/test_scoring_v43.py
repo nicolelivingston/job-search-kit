@@ -45,11 +45,13 @@ class OldPostingsSink(unittest.TestCase):
         self.assertNotIn("Open ", fs.label_reason(base))
         self.assertEqual(score(None)["score"], base["score"])            # unknown age: no deduction
 
-    def test_age_alone_never_changes_the_label_or_the_tier(self):
+    def test_age_alone_never_changes_the_label(self):
+        # v4.4: the tier follows the final score, after the age deduction (see test_scoring_v44.py)
         base = score(20)
         for age in (45, 75, 120, 400):
             r = score(age)
-            self.assertEqual((r["verdict"], r["tier"]), (base["verdict"], base["tier"]), age)
+            self.assertEqual(r["verdict"], base["verdict"], age)
+            self.assertEqual(r["tier"], "A" if r["score"] >= 70 else ("B" if r["score"] >= 50 else "C"), age)
             self.assertEqual(r["score_uncapped"], base["score_uncapped"], age)   # the score before caps isn't touched by age
 
     def test_a_capped_posting_sinks_too(self):
