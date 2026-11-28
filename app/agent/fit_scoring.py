@@ -387,8 +387,7 @@ def search_outside_eeo(rx, body, spans=None):
 # hires or what it offers, not the work: "including military members and their
 # spouses", "military leave", "military service". Such a line never counts as
 # a word from the user's excluded-industries list. One list for the hard rules
-# here and the first industry check in job_search_agent. Ported from the
-# personal system's fit scoring v4.9, Nov 17, 2026 (NIC-43).
+# here and the first industry check in job_search_agent.
 MILITARY_BENIGN_RE = re.compile(
     r"military\s+(?:or\s+veteran\s+)?(?:status|service|leave|spouses?|members?|famil(?:y|ies)|"
     r"veterans?|experience|backgrounds?|discharge|duty|obligations?|connected|community|friendly)", re.I)

@@ -280,16 +280,25 @@ def role_type_rejection_reason(title):
     return None
 
 
+# One passing mention in a description ("you'll partner with the X team") says
+# little about the role, so a domain word drops a posting when it is in the
+# title, or when the description uses that same word at least this many times.
+DOMAIN_REJECT_MIN_MENTIONS = _S("agent.DOMAIN_REJECT_MIN_MENTIONS", default=2)
+
+
 def domain_rejection_reason(title, description):
     """None if the posting is clear of rejected technical domains, else a
-    reason. Checked across title + description since these terms show up
-    more in the body than the title."""
+    reason. A word in the title drops the posting; in the description it has
+    to appear DOMAIN_REJECT_MIN_MENTIONS times."""
     # Equal-opportunity sentences ("... military or veteran status ...") say
     # nothing about the domain, so their words never reject a posting.
-    combined = f"{title} {fit_scoring.strip_eeo(description or '')}"
+    body = fit_scoring.strip_eeo(description or "")
     for kw, pattern in DOMAIN_REJECT_PATTERNS:
-        if pattern.search(combined):
-            return f"domain keyword {kw!r} found in title/description"
+        if pattern.search(title or ""):
+            return f"domain keyword {kw!r} in the title"
+        n = len(pattern.findall(body))
+        if n >= max(1, int(DOMAIN_REJECT_MIN_MENTIONS or 1)):
+            return f"domain keyword {kw!r} found {n} time{'s' if n != 1 else ''} in the description"
     return None
 
 
@@ -320,9 +329,7 @@ def excluded_industry_word(text):
     """The first word from the user's excluded-industries list that describes
     the work, or None. Equal-opportunity sentences don't count, and neither do
     hiring and benefit lines about military service ("military members and
-    their spouses", "military leave"); before Nov 21, 2026 those dropped a
-    posting here before it was scored, with nothing in the log (ported from
-    the personal system, NIC-43)."""
+    their spouses", "military leave")."""
     t = fit_scoring.strip_eeo(text or "").lower()
     for kw in EXCLUDE_KEYWORDS:
         i = t.find(kw)
@@ -2969,8 +2976,7 @@ def _run(quick=False):
         if reason:
             # A posting with a title on the user's list that is dropped says
             # why in the log, including the never-list word that dropped it
-            # (first sighting only, so a handful of lines a day). Ported from
-            # the personal system, Nov 16, 2026; NIC-43 and NIC-49.
+            # (first sighting only, so a handful of lines a day).
             (logger.info if key else logger.debug)(
                 "Not written: %r @ %r: %s", job["title"], job["company"], reason)
             seen.update(ids)

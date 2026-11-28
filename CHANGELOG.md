@@ -26,6 +26,8 @@ Plain-words notes for each release, newest first. A kit that's already installed
 - **A hiring or benefits line about military service no longer hides a posting.** If your list of industries you won't work in has "military" or "defense", lines such as "including military members and their spouses", "military leave", or "military service" no longer drop a posting or close it. Postings about defense work still do.
 - **One more kind of repost is left out.** A job-site copy that opens "(a staffing firm) is collaborating with (the employer) to connect them with exceptional professionals" is a reposter's copy, so it's left out like the others, and an open copy in your tracker is closed unless you marked it Applying or Passed.
 
+- **One passing mention of a domain word no longer hides a posting.** A word on your list of technical domains to avoid now leaves a posting out when it's in the job title, or when the description uses it at least twice. A single "you'll work with the X team" line doesn't count.
+
 **Behind the scenes**
 - When the daily check leaves out a posting with one of your job titles, its log says why, including the word that left it out.
 - The run report lists every row id of a duplicate in full, skips a row you closed by hand when it checks closes, notes a small board that has shown nothing for two weeks, and a failure email that didn't send goes out with the next run.
