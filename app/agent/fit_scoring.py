@@ -150,13 +150,36 @@ Version notes
         alone never turns a Possible fit into a Poor fit; the Label Reason
         says how long the posting has been open. Age is the Posted Date: the
         board's own publish date, or the day the kit first saw it.
+  v4.4  Four fixes and two optional rules. (1) The tier follows the final
+        score, after the age deduction. Since v4.3 the deduction came after
+        the tier was set, so an old posting could keep Tier B with a score
+        under a fresh Tier C one. The fit label still isn't changed by age;
+        the breakdown says which tier the row had before. (2) A
+        people-manager rule match that the posting itself negates is set
+        aside: "no direct reports", "will not have direct reports", "people
+        management is not required". A "no" in another sentence changes
+        nothing. The kit's people-manager rule also covers player-coach
+        roles and a team that reports to you (settings version 6 adds both to
+        an older folder). (3) "First line of defense" and "three lines of
+        defense" are risk-management wording at banks, never defense work, so
+        "defense" right after "line of" or "lines of" never counts as a word
+        from the excluded-industries list. (4) Optional stretch rows
+        (fit_scoring.STRETCH, off by default): a posting known to be remote,
+        with exactly two missing requirements, base pay at or over the
+        user's line, and a score of 50 or more before the cap is capped under
+        every one-miss row and labeled "Possible fit, stretch" instead of
+        sinking with the Poor fits. (5) Optional lane bonus
+        (fit_scoring.LANE, off by default): points before the caps when the
+        company carries one of the user's lane fields, the title names the
+        lane, or the posting names two or more distinct lane phrases. Caps
+        still win.
 """
 
 import html
 import re
 from datetime import date, datetime, timedelta
 
-RUBRIC_VERSION = "v4.3"
+RUBRIC_VERSION = "v4.4"
 
 # Verdicts (v3.3). The agent writes AGENT_VERDICTS on every row;
 # HUMAN_VERDICTS are the user's alone and are never overwritten.
@@ -371,10 +394,25 @@ MILITARY_BENIGN_RE = re.compile(
     r"veterans?|experience|backgrounds?|discharge|duty|obligations?|connected|community|friendly)", re.I)
 
 
+# v4.4: "first line of defense" and "three lines of defense" are
+# risk-management wording at banks (the business owning its own risk), not
+# defense work. "defense" right after "line of" or "lines of" is set aside.
+_LINE_OF_RE = re.compile(r"\blines?[\s-]+of[\s-]+$", re.I)
+
+
+def line_of_defense(text, start, word=""):
+    """True when the word starting at text[start] is "defense" or "defence"
+    right after "line of" or "lines of"."""
+    text = text or ""
+    word = (word or text[start:start + 7]).lower()
+    return word in ("defense", "defence") and bool(_LINE_OF_RE.search(text[max(0, start - 12): start]))
+
+
 def is_benign_line(text, start):
     """True when the match starting at text[start] is a hiring or benefit line
-    about military service, not a description of the work."""
-    return bool(MILITARY_BENIGN_RE.match(text or "", start))
+    about military service, or "line of defense" wording, not a description
+    of the work."""
+    return bool(MILITARY_BENIGN_RE.match(text or "", start)) or line_of_defense(text, start)
 
 
 def search_work_words(rx, body, spans=None):
@@ -515,6 +553,23 @@ def work_status(text, location="", remote_hint=False):
     return "Fully Remote" if remote_hint else None
 
 
+# v4.4: "no direct reports" says the opposite of the people-manager rule. A
+# match is set aside when a negation sits just before it in the same clause,
+# or "is not required" (or ": none") follows it.
+_NOT_MANAGER_BEFORE = re.compile(
+    r"(\b(no|not|without|zero|never|non)\b|n['\u2019]t\b)[^.;\u2022]{0,25}$", re.I)
+_NOT_MANAGER_AFTER = re.compile(
+    r"^[^.;\u2022]{0,25}\b((is|are|was) not\b|isn['\u2019]t\b|aren['\u2019]t\b|"
+    r"not (required|needed|expected|part|included)\b)|^\s*:\s*(none|0|zero)\b", re.I)
+
+
+def negated(body, m):
+    """True when the posting negates the match m ("no direct reports",
+    "people management is not required")."""
+    return bool(_NOT_MANAGER_BEFORE.search(body[max(0, m.start() - 45): m.start()])
+                or _NOT_MANAGER_AFTER.search(body[m.end(): m.end() + 45]))
+
+
 def hard_screen(title, text, salary_min=None, company=None, remote_hint=False, company_name="",
                 eeo_aware=True):
     """Returns (verdict, reasons). verdict is 'skip', 'ask', or None (clean).
@@ -544,6 +599,15 @@ def hard_screen(title, text, salary_min=None, company=None, remote_hint=False, c
         if WORK_MODE != "remote" and code in ("remote-hybrid", "remote-catch"):
             continue   # office rules for hybrid and onsite users run in office_check below
         m = search_outside_eeo(rx, body, eeo)
+        if m and code == "people-manager":
+            # v4.4: pass over matches the posting negates ("no direct reports")
+            m = next((x for x in rx.finditer(body)
+                      if not any(a <= x.start() < b for a, b in eeo) and not negated(body, x)), None)
+        if m and code in INDUSTRY_RULE_CODES:
+            # v4.4: "first line of defense" is risk wording, not the industry
+            m = next((x for x in rx.finditer(body)
+                      if not any(a <= x.start() < b for a, b in eeo) and not line_of_defense(body, x.start(), x.group(0))),
+                     None)
         if not m:
             continue
         if code in INDUSTRY_RULE_CODES and INDUSTRY_EXCEPTION_RE.search(body):
@@ -1126,6 +1190,50 @@ def workday_posted_to_date(posted_text, today=None):
 # v3.0 (rank fresher good fits higher). Posting age from the row's Posted
 # Date nudges the score so the tracker's sort puts new postings first among
 # similar fits. Unknown age is neutral.
+# v4.4: stretch rows (off unless the user sets a pay line). A posting with
+# exactly STRETCH["misses"] missing requirements that is known to be remote
+# (when "remote_only"), pays at least STRETCH["pay_min"] base, passes the hard
+# rules, and scores over MIN_CAP_TWO before the cap is capped at
+# STRETCH["cap"] (under every one-miss row) and labeled "Possible fit,
+# stretch" instead of sinking with the Poor fits. The recommendation against
+# applying with two missing requirements stands, and the label says so.
+_STRETCH = _S("fit_scoring.STRETCH", default={}) or {}
+STRETCH_PAY_MIN = _STRETCH.get("pay_min")
+STRETCH_MISSES = int(_STRETCH.get("misses", 2))
+STRETCH_CAP = int(_STRETCH.get("cap", 59))
+STRETCH_REMOTE_ONLY = bool(_STRETCH.get("remote_only", True))
+
+# v4.4: lane bonus (off unless the user names a lane). Points before the caps
+# when the company carries one of the lane's fields (DOMAIN_SCORES names), the
+# title names the lane, or the posting names at least "min_text_hits"
+# distinct lane phrases, so a lane posting ranks above an equal one outside
+# it. Caps still win; a gap is still a gap.
+_LANE = _S("fit_scoring.LANE", default={}) or {}
+LANE_PTS = int(_LANE.get("points", 0) or 0)
+LANE_LABEL = _LANE.get("label") or "lane"
+LANE_DOMAINS = tuple(_LANE.get("domains") or ())
+LANE_TITLE_RX = _rx(*_LANE["title_words"]) if _LANE.get("title_words") else None
+LANE_TEXT_RX = _rx(*_LANE["text_words"]) if _LANE.get("text_words") else None
+LANE_MIN_TEXT_HITS = int(_LANE.get("min_text_hits", 2))
+
+
+def lane_bonus(title, text, company_domains=None):
+    """Returns (points, note) for the user's lane, or (0, "") when no lane is set
+    or the posting is outside it."""
+    if not LANE_PTS:
+        return 0, ""
+    doms = [d for d in (company_domains or []) if d in LANE_DOMAINS]
+    if doms:
+        return LANE_PTS, f"company is {doms[0]}"
+    if LANE_TITLE_RX and LANE_TITLE_RX.search(title or ""):
+        return LANE_PTS, f"title names your {LANE_LABEL}"
+    if LANE_TEXT_RX:
+        hits = {m.group(0).lower() for m in LANE_TEXT_RX.finditer(strip_eeo(text or ""))}
+        if len(hits) >= LANE_MIN_TEXT_HITS:
+            return LANE_PTS, "posting names your " + LANE_LABEL + " (" + ", ".join(sorted(hits)[:3]) + ")"
+    return 0, ""
+
+
 FRESHNESS_BANDS = _S("fit_scoring.FRESHNESS_BANDS")
 
 
@@ -1212,8 +1320,9 @@ def score_posting(title, text, salary_min=None, company=None, company_name="",
     pay_pts, pay_note = pay_score(salary_min)
     co_pts, co_note = company_score(company)
     evergreen_pen = 5 if evergreen else 0
+    lane_pts, lane_note = lane_bonus(title, text, company.get("domains"))
 
-    score = work_pts - gap_pts + dom_pts + lvl_pts + pay_pts + co_pts - evergreen_pen
+    score = work_pts - gap_pts + dom_pts + lvl_pts + pay_pts + co_pts - evergreen_pen + lane_pts
     fresh_pts, fresh_note = freshness_points(age_days)
     # v4.3: a freshness bonus counts before the caps; an age deduction is taken
     # after them (below), so an old posting can't sit under a cap at a fresh one's score.
@@ -1230,7 +1339,18 @@ def score_posting(title, text, salary_min=None, company=None, company_name="",
     if near:
         min_note = near[0].upper() + near[1:] + "."
     one_miss_strong = False
-    if len(missing) >= 2:
+    # v4.4: a stretch row is shown, capped under every one-miss row
+    stretch = (STRETCH_PAY_MIN is not None and len(missing) == STRETCH_MISSES and hv != "skip"
+               and (bool(remote_hint) or not STRETCH_REMOTE_ONLY)
+               and salary_min is not None and salary_min >= STRETCH_PAY_MIN and score > MIN_CAP_TWO)
+    if stretch:
+        score = min(score, STRETCH_CAP)
+        min_note = (min_note + " " if min_note else "") + (
+            f"Missing {len(missing)} countable minimums; "
+            + ("known remote with " if STRETCH_REMOTE_ONLY else "")
+            + f"${salary_min:,.0f} base (your stretch line is ${STRETCH_PAY_MIN:,.0f}), so capped at {STRETCH_CAP} "
+            "and shown as a stretch (recommend against): " + "; ".join(missing) + ".")
+    elif len(missing) >= 2:
         score = min(score, MIN_CAP_TWO)
         min_note = (min_note + " " if min_note else "") + f"Missing {len(missing)} countable minimums, capped at {MIN_CAP_TWO} (recommend against): " + "; ".join(missing) + "."
     elif len(missing) == 1 and score >= ONE_MISS_STRONG_MIN:
@@ -1271,7 +1391,7 @@ def score_posting(title, text, salary_min=None, company=None, company_name="",
         tier, verdict = "C", "Poor fit"
     else:
         tier = "A" if score >= 70 else ("B" if score >= 50 else "C")
-        if len(missing) >= 2:
+        if len(missing) >= 2 and not stretch:
             verdict, skip_why = "Poor fit", f"missing {len(missing)} required"
         elif cov["cap"] == MIN_CAP_TWO:
             verdict, skip_why = "Poor fit", f"{len(cov['unvouched'])} required items outside your evidence"
@@ -1284,10 +1404,21 @@ def score_posting(title, text, salary_min=None, company=None, company_name="",
         else:
             verdict = "Possible fit"
 
+    # v4.4: another cap (required-item coverage, no pay) can still sink a stretch
+    stretch = stretch and verdict == "Possible fit"
+
     # v4.3: the age deduction, after the caps and after the fit label is decided
     score_before_stale = score
+    tier_note = ""
     if stale_pts:
         score = max(0, score + stale_pts)
+        if not hard_skip:
+            # v4.4: the tier follows the final score, so an old row can't keep a
+            # tier its score no longer earns. The fit label stays as decided.
+            aged_tier = "A" if score >= 70 else ("B" if score >= 50 else "C")
+            if aged_tier != tier:
+                tier_note = f" Tier {tier} before; the tier is set after the age deduction."
+                tier = aged_tier
 
     schedule = None
     if any(r.startswith("On-call") for r in reasons):
@@ -1299,10 +1430,11 @@ def score_posting(title, text, salary_min=None, company=None, company_name="",
                  f"- gaps {gap_pts} + domain {dom_pts}/20 ({dom_label}) + level {lvl_pts}/15 "
                  f"+ pay {pay_pts}/15 ({pay_note}) + company {co_pts}/20 ({co_note})"
                  + (f" - evergreen {evergreen_pen}" if evergreen_pen else "")
+                 + (f" + {LANE_LABEL} {lane_pts} ({lane_note})" if lane_pts else "")
                  + (f" + freshness {fresh_pts} ({fresh_note})" if fresh_pts > 0 else "")
                  + (f" - stale {abs(stale_pts)} after caps ({fresh_note})" if stale_pts else "")
                  + (f" (uncapped {score_uncapped})" if score_uncapped != score_before_stale else "")
-                 + f". Tier {tier}.")
+                 + f". Tier {tier}." + tier_note)
     if min_note:
         breakdown += " " + min_note
     if gaps:
@@ -1322,8 +1454,9 @@ def score_posting(title, text, salary_min=None, company=None, company_name="",
         "score_uncapped": score_uncapped, "unvouched": cov["unvouched"],
         "stale_pts": stale_pts, "age_days": age_days,
         "one_miss_strong": one_miss_strong and verdict == "Strong fit",
+        "stretch": stretch,
         "parts": {"work": work_pts, "gaps": gap_pts, "domain": dom_pts, "level": lvl_pts,
-                  "pay": pay_pts, "company": co_pts},
+                  "pay": pay_pts, "company": co_pts, "lane": lane_pts},
     }
 
 
@@ -1347,6 +1480,11 @@ def label_reason(result, today=None):
         lead = f"Strong fit with one gap to address: {missing[0].split(' (')[0]}. "
     elif verdict == "Strong fit":
         lead = "Strong fit: meets every stated requirement. "
+    elif result.get("stretch"):
+        # v4.4: shown because it clears the user's stretch line; the gaps follow in miss_note
+        lead = (f"Possible fit, stretch ({'known remote, ' if STRETCH_REMOTE_ONLY else ''}"
+                f"base of ${STRETCH_PAY_MIN:,.0f} or more; missing {len(missing)} required, "
+                "so applying is still not recommended). ")
     else:
         why = []
         if missing:

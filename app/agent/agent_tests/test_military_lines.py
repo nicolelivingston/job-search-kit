@@ -78,7 +78,7 @@ class MilitaryLines(unittest.TestCase):
         self.assertIn("fit_scoring.is_benign_line", inspect.getsource(agent.excluded_industry_word))
 
     def test_log_names_the_word(self):
-        src = inspect.getsource(agent.main)
+        src = inspect.getsource(agent._run)
         self.assertIn("excluded industry (%r is on your list)", src)
         self.assertIn("same role already handled from another source this run", src)
 

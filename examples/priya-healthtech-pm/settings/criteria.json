@@ -219,7 +219,9 @@
               "~build and (lead|grow|scale) a team",
               "~lead(ing)? a team of (product managers|pms)",
               "performance reviews",
-              "~manag(e|ing) (product managers|pms)\\b"
+              "~manag(e|ing) (product managers|pms)\\b",
+              "~\\bplayer[-/ ]?coach(es)?\\b",
+              "~\\bteam of \\w+( \\w+)? reporting (directly )?(to|into) you\\b"
             ]
           },
           "skip",

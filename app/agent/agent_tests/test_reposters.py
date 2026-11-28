@@ -97,7 +97,7 @@ class Reposters(unittest.TestCase):
                 mock.patch.object(agent, "patch_page", return_value=False):
             self.assertEqual(agent.close_aggregator_rows(date(2026, 11, 2)), 0)
         import inspect
-        self.assertIn("close_aggregator_rows(today)", inspect.getsource(agent.main))
+        self.assertIn("close_aggregator_rows(today)", inspect.getsource(agent._run))
 
     def test_the_phrases_are_a_setting(self):
         import re

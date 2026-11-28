@@ -5,15 +5,31 @@ Plain-words notes for each release, newest first. A kit that's already installed
 ## Next release
 (Rename this heading to the version number when you tag the release.)
 
+**New**
+- **The digest covers the whole day.** Every run, quick ones too, adds what it found, so the digest no longer says "0 new matches" on a day the quick runs wrote rows.
+- **You're told when the computer missed a day of runs.** If a whole day of scheduled runs went by with none of them running (the computer was off or asleep), the next run says so once, with a notification and a line at the top of the digest.
+- **Optional stretch rows.** In `fit_scoring.STRETCH` (off unless you set a pay line), a posting missing exactly two requirements that pays at least your line, and is known to be remote, is shown as "Possible fit, stretch" instead of sinking with the Poor fits. Applying is still not recommended, and the label says so.
+- **Optional lane bonus.** In `fit_scoring.LANE` (off unless you set points), a posting in a kind of work you most want (by the company's field, its title, or two or more of your lane phrases) earns a few points before the score caps.
+
 **Changed**
 - **Capital words on your never list count only in capitals.** In setup, "Never show me titles with these words" now treats a short word typed in capitals, such as IT or QA, as that word only. "IT Data Analyst" is left out; "Data Analyst, Make It Count" isn't. Every other word on the list matches in any capitalization, as before. The Try a title box follows the same rule.
 
 **Fixed**
+- **"No direct reports" no longer reads as a people-manager role.** If you skip roles that manage people, a posting that says "no direct reports", "will not have direct reports", or "people management is not required" is no longer left out. Player-coach roles, and roles with a team that reports to you, now count as managing people; your settings are backed up, then updated on the next run.
+- **"First line of defense" isn't defense work.** If "defense" is on your list of industries you won't work in, the risk wording banks use ("first line of defense", "three lines of defense") no longer drops or closes a posting. Defense work still does.
+- **An old posting's tier follows its score.** Since old postings started losing points for age, a posting could drop below a newer, lower-tier one and still show the higher tier. Now the tier is set after the age deduction. The fit label still never changes because of age (fit scoring 4.4; open postings are rescored on the first full run).
+- **One run at a time.** When the computer wakes and several scheduled runs start together, the second one now waits or steps aside, so one posting can't get two or three rows in your tracker.
+- **A hanging job board can't hold up the run.** Each board gets 90 seconds and each source 10 minutes, counted from its own start, and every fetch uses the same timeout. Before, one slow board could hold the whole check for many times its budget.
+- **A job-site copy of a posting you already have is not new.** When a job site lists a posting that the company's own board listed weeks ago, the company's posting is checked in its place, with its own link and date, so it isn't written as a fresh posting at the top of your list.
+- **A Possible fit from the daily refresh no longer sorts above your Strong fits.** When the daily refresh reads a requirement the keywords missed and turns a Strong fit into a Possible fit, the row's score is capped the way one missing requirement is, and its breakdown calls it a near miss.
+- **Rows with no Pay Basis get one.** A row made by hand, or before the kit wrote Pay Basis, is filled in on its next rescore (Base, or Not posted).
 - **A hiring or benefits line about military service no longer hides a posting.** If your list of industries you won't work in has "military" or "defense", lines such as "including military members and their spouses", "military leave", or "military service" no longer drop a posting or close it. Postings about defense work still do.
 - **One more kind of repost is left out.** A job-site copy that opens "(a staffing firm) is collaborating with (the employer) to connect them with exceptional professionals" is a reposter's copy, so it's left out like the others, and an open copy in your tracker is closed unless you marked it Applying or Passed.
 
 **Behind the scenes**
 - When the daily check leaves out a posting with one of your job titles, its log says why, including the word that left it out.
+- The run report lists every row id of a duplicate in full, skips a row you closed by hand when it checks closes, notes a small board that has shown nothing for two weeks, and a failure email that didn't send goes out with the next run.
+- The tracker snapshot ends each row with its row id.
 - Company names are tidied up in a way that can't stall on a very long, odd name typed into setup. Which names match each other is unchanged.
 
 ## 0.3.0

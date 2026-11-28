@@ -26,29 +26,41 @@ install on a fresh machine) and a beta release. See `RELEASING.md`,
 "Test before it reaches anyone".
 
 ## The invariants (FAIL unless marked WARN)
-- one open row per company and normalized title
+- one open row per company and normalized title (each group of duplicates is one line, with every row id in full, oldest first)
 - hard-rule Poor fit and Passed rows are closed; a soft Poor fit (label "Poor fit (...)": no pay, two or more missing requirements, weak fit) stays open by design
 - every rescored open row has a fit label (Strong fit, Possible fit, Poor fit) and never a retired one (Watch, Watch (no decision), Ask me first)
-- Strong fit only on Tier A rows
-- no posted pay means Tier C, except rows the user marked Applying
+- Strong fit only on Tier A rows, unless the age deduction took the score under 70 (the tier follows the final score; the label stays)
+- no posted pay means Tier C, except rows the user marked Applying; a blank Pay Basis counts as not posted (WARN on a Tier C row)
 - WARN: a Tier C row that got paid research
 - WARN: no Posted Date two days after the row was created
 - WARN: Applying under 7 with no override reason; Applying older than 14 days with no application
 - WARN: a row on a fetched board not verified in 7 or more days
 - a row stamped Last Verified today is in today's fetch, unless it is marked Unlisted (off its board's public list, checked by asking the board about that one posting)
-- a row closed today isn't live in today's fetch
+- a row closed today isn't live in today's fetch (with Notion as the tracker, a row the user closed by hand is skipped)
 - the agent never writes Applying or Passed
 - fetched postings under 60% of the 7-day median
 - WARN: tracker calls over twice the 7-day median
 - WARN: a board that returned 0 postings after returning some last run
 - a board that listed 5 or more postings and has shown none for 3 days (it has likely moved to another job site), or that has failed on every run for 3 days. The user is told once per board, with a notification and a banner on the tracker page
+- WARN: a board that listed fewer than 5 postings and has shown none for 14 days (a small board can just be empty, so there is no notification)
 - WARN: a board that has never returned a posting in 7 days of runs. After checking the company's careers page by hand, `"zero_ok": "YYYY-MM-DD"` on its entry in `settings/companies.json` quiets it for 30 days, then it is asked about again
+
+A failure email that doesn't send is kept and sent by the next run.
 
 Add one whenever a bug shows a rule the system was quietly assuming.
 
+## Runs
+- One run at a time: a run takes `run.lock` in the data folder; a second run
+  logs one line and exits. A lock whose process is gone, or that is over two
+  hours old, is taken over, and the old run stops writing.
+- Each top-level source has a 600-second budget and each company board 90
+  seconds, counted from its own start, with the shared timeout on every fetch.
+- A day's worth of missed scheduled runs is reported once, by the next run.
+- The digest covers the whole day: every run adds to it.
+
 ## Tracker discipline for chat sessions
 - Orient from `tracker_snapshot.md` in the data folder, which is rewritten
-  after every run.
+  after every run. Each row ends with its row id.
 - With Notion as the tracker: verify a row with one page fetch before writing
   to it, batch every change to a row into one update, and leave bulk reads to
   the agent.

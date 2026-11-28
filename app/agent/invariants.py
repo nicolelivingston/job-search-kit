@@ -41,6 +41,7 @@ from ats_tools import request_with_retry, followed_companies   # noqa: E402
 
 LAST_FILE = _ks_data_dir() / "invariants_last.md"
 STATE_FILE = _ks_data_dir() / "invariants_state.json"
+PENDING_FILE = _ks_data_dir() / "invariants_email_pending.json"   # a failure email that did not send, retried next run
 LOG_FILE = _ks_data_dir() / "agent.log"
 
 OPEN = set(jsa.OPEN_STATUSES)
@@ -105,7 +106,9 @@ def row(page):
         "score": p.get("Role Fit Score", {}).get("number"),
         "url": p.get("Job Posting", {}).get("url"),
         "created": (page.get("created_time") or "")[:10],
+        "created_at": page.get("created_time") or "",
         "edited": (page.get("last_edited_time") or "")[:10],
+        "edited_by": (page.get("last_edited_by") or {}).get("id"),
     }
 
 
@@ -117,19 +120,36 @@ def _name(r):
 # Checks. Each returns a list of (level, text). level is FAIL or WARN.
 # ---------------------------------------------------------------------------
 
-def check_rows(open_rows, applied_rows, closed_today, today, fetched_keys=None, covered_boards=None):
+def agent_user_id():
+    """The Notion integration's own user id, so a row the user closed by hand
+    isn't read as the agent's close. None when unknown or not on Notion."""
+    if jsa.TRACKER_MODE == "local" or not jsa.NOTION_TOKEN:
+        return None
+    try:
+        resp = request_with_retry(requests.get, "https://api.notion.com/v1/users/me",
+                                  headers=jsa.NOTION_HEADERS, timeout=30)
+        return resp.json().get("id") if resp.status_code < 300 else None
+    except (requests.RequestException, ValueError):
+        return None
+
+
+def check_rows(open_rows, applied_rows, closed_today, today, fetched_keys=None, covered_boards=None,
+               agent_id=None):
     out = []
     F, W = "FAIL", "WARN"
     today_iso = today.isoformat()
 
-    # 1. one open row per company + title
-    seen = {}
+    # 1. one open row per company + title: one line per group, every row id in
+    #    full, oldest row first (ids made the same week can share their first
+    #    eight characters, so a shortened id didn't say which row to close)
+    groups = {}
     for r in open_rows:
-        k = (r["company"].lower(), jsa.norm_title(r["role"]))
-        if k in seen:
-            out.append((F, f"duplicate open rows: {_name(r)} ({r['id'][:8]} and {seen[k][:8]})"))
-        else:
-            seen[k] = r["id"]
+        groups.setdefault((r["company"].lower(), jsa.norm_title(r["role"])), []).append(r)
+    for rows in groups.values():
+        if len(rows) > 1:
+            rows = sorted(rows, key=lambda r: (r.get("created_at") or r.get("created") or "", r["id"] or ""))
+            out.append((F, f"duplicate open rows ({len(rows)}): {_name(rows[0])}: "
+                           + ", ".join(str(r["id"]) for r in rows) + " (oldest first)"))
 
     for r in open_rows:
         current = fit_scoring.RUBRIC_VERSION in (r["breakdown"] or "")
@@ -142,14 +162,22 @@ def check_rows(open_rows, applied_rows, closed_today, today, fetched_keys=None, 
             out.append((F, f"open row with no verdict: {_name(r)}"))
         if current and r["verdict"] in fit_scoring.RETIRED_VERDICTS:
             out.append((F, f"retired verdict {r['verdict']!r} on a rescored row: {_name(r)}"))
-        # 4. Strong fit is Tier A only
-        if r["verdict"] == "Strong fit" and r["tier"] != TIER_A:
-            out.append((F, f"Strong fit on a {r['tier'] or 'no-tier'} row: {_name(r)}"))
-        # 5. v2.7: no posted pay means the lowest tier (Applying rows are raised to A on purpose)
-        if (r["pay_basis"] == "Not posted" and r["tier"] and r["tier"] != TIER_C
+        # 4. Strong fit is Tier A only, unless age took the score under 70
+        #    (fit scoring v4.4: the tier follows the final score and the label
+        #    stays; the breakdown of such a row carries "- stale N after caps")
+        if r["verdict"] == "Strong fit" and r["tier"] != TIER_A and "- stale " not in (r["breakdown"] or ""):
+            out.append((F, f"Strong fit on a {r['tier'] or 'no-tier'} row with no age deduction: {_name(r)}"))
+        # 5. v2.7: no posted pay means the lowest tier (Applying rows are raised to A on purpose).
+        #    A blank Pay Basis reads the same as "Not posted": above Tier C it
+        #    fails; on a Tier C row the tier is already right, so it is a WARN.
+        no_pay_basis = not r["pay_basis"]
+        if ((no_pay_basis or r["pay_basis"] == "Not posted") and r["tier"] and r["tier"] != TIER_C
                 and r["verdict"] != "Applying" and fit_scoring.RUBRIC_VERSION in (r["breakdown"] or "")
                 and "Tier raised to A" not in (r["breakdown"] or "")):
-            out.append((F, f"no posted pay but {r['tier']}: {_name(r)}"))
+            out.append((F, (f"Pay Basis is blank on a {r['tier']} row (set Base or Not posted): {_name(r)}"
+                            if no_pay_basis else f"no posted pay but {r['tier']}: {_name(r)}")))
+        elif no_pay_basis and current:
+            out.append((W, f"Pay Basis is blank (set Base or Not posted): {_name(r)}"))
         # 6. research spend on Tier C
         if r["tier"] == TIER_C and "Qualifications screened" in (r["label"] or ""):
             out.append((W, f"Tier C row carries a daily-refresh screen (spend on a C): {_name(r)}"))
@@ -182,6 +210,9 @@ def check_rows(open_rows, applied_rows, closed_today, today, fetched_keys=None, 
         for r in closed_today:
             if r["verdict"] in ("Poor fit", "Passed") or r["outcome"]:
                 continue
+            # only a close the agent made is this bug, not one the user made by hand
+            if agent_id and r.get("edited_by") and r["edited_by"] != agent_id:
+                continue
             k = jsa.posting_key(r["url"]) if r["url"] else None
             if k and k in fetched_keys:
                 out.append((F, f"closed today while still live on its board: {_name(r)}"))
@@ -206,7 +237,8 @@ def check_rows(open_rows, applied_rows, closed_today, today, fetched_keys=None, 
 # every run in agent.log and reports a board that stays dark.
 BOARD_DARK_DAYS = int(_S("invariants.BOARD_DARK_DAYS", default=3))     # no postings for this many days...
 BOARD_DARK_MIN = int(_S("invariants.BOARD_DARK_MIN", default=5))       # ...on a board that once listed at least this many: FAIL (a small board can just be empty)
-BOARD_NEVER_DAYS = int(_S("invariants.BOARD_NEVER_DAYS", default=7))   # never a posting in this many days of runs: WARN (a wrong address, or a board to check by hand)
+BOARD_NEVER_DAYS = int(_S("invariants.BOARD_NEVER_DAYS", default=7))
+BOARD_SMALL_DARK_DAYS = int(_S("invariants.BOARD_SMALL_DARK_DAYS", default=14))   # a board that listed fewer than BOARD_DARK_MIN, dark this long: WARN   # never a posting in this many days of runs: WARN (a wrong address, or a board to check by hand)
 ZERO_OK_DAYS = int(_S("invariants.ZERO_OK_DAYS", default=30))          # how long a hand check stands ("zero_ok": "YYYY-MM-DD" on the board's entry)
 
 _RUN_HEADER_RE = re.compile(r"^=== (?:Quick run|Run) started (\d{4}-\d{2}-\d{2})T", re.M)
@@ -292,6 +324,11 @@ def board_health(log_text, today, boards):
             if top >= BOARD_DARK_MIN and dark >= BOARD_DARK_DAYS:
                 out.append((F, f"board has shown no postings for {dark} days (it listed up to {top}, last on "
                                f"{last_pos.isoformat()}); it has likely moved to another job site: {name}"))
+            elif top < BOARD_DARK_MIN and dark >= BOARD_SMALL_DARK_DAYS:
+                # a small board can just be empty, so this is a WARN and never a notification
+                out.append((W, f"small board has shown no postings for {dark} days (it listed up to {top}, last on "
+                               f"{last_pos.isoformat()}): {name} (check the company's careers page; if the board "
+                               f"really is empty, add \"zero_ok\" with the date to its entry)"))
             continue
         if (today - first_day).days >= BOARD_NEVER_DAYS:
             out.append((W, f"board has never returned a posting in {(today - first_day).days} days of runs: {name} "
@@ -395,8 +432,48 @@ def write_report(findings, today, context=""):
     return body
 
 
+def _send_failure_email(fails, note=""):
+    """One email to the user's own inbox. Returns None when sent, else the error text."""
+    body = (note + f"{len(fails)} invariant failure(s) after today's job agent run.\n\n"
+            + "\n".join(f"- {f}" for f in fails)
+            + "\n\nFull report: invariants_last.md in your data folder\n")
+    msg = MIMEText(body)
+    msg["Subject"] = f"Job agent invariants: {len(fails)} failure(s)"
+    msg["From"] = jsa.GMAIL_ADDRESS
+    msg["To"] = jsa.GMAIL_ADDRESS
+    try:
+        with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=30) as server:
+            server.login(jsa.GMAIL_ADDRESS, jsa.GMAIL_APP_PASSWORD)
+            server.send_message(msg)
+    except (smtplib.SMTPException, OSError) as e:
+        return str(e) or e.__class__.__name__
+    return None
+
+
+def _clear_pending():
+    try:
+        PENDING_FILE.unlink()
+    except OSError:
+        pass
+
+
+def _mark_sent(day, fails):
+    try:
+        state = json.loads(STATE_FILE.read_text())
+    except (OSError, json.JSONDecodeError):
+        state = {}
+    try:
+        state.update({"sent_on": day, "fails": fails})   # keeps the other notes in the file (dark boards announced)
+        STATE_FILE.write_text(json.dumps(state, indent=1))
+    except OSError:
+        pass
+
+
 def email_if_new(fails, today, no_email=False):
-    """Email the FAIL list when it holds anything not emailed in the last day."""
+    """Email the FAIL list when it holds anything not emailed in the last day.
+    An email that fails to send is kept in PENDING_FILE (the finished lines
+    only) and retried by the next run (retry_pending_email), so a dropped
+    connection doesn't hold a failure back a whole day."""
     if not fails or no_email:
         return False
     try:
@@ -411,25 +488,39 @@ def email_if_new(fails, today, no_email=False):
     if not (jsa.GMAIL_ADDRESS and jsa.GMAIL_APP_PASSWORD):
         print("[warn] invariants: GMAIL not configured, failure email skipped.", file=sys.stderr)
         return False
-    body = (f"{len(fails)} invariant failure(s) after today's job agent run.\n\n"
-            + "\n".join(f"- {f}" for f in fails)
-            + "\n\nFull report: Job Search/Tooling/agent/invariants_last.md\n")
-    msg = MIMEText(body)
-    msg["Subject"] = f"Job agent invariants: {len(fails)} failure(s)"
-    msg["From"] = jsa.GMAIL_ADDRESS
-    msg["To"] = jsa.GMAIL_ADDRESS
-    try:
-        with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=30) as server:
-            server.login(jsa.GMAIL_ADDRESS, jsa.GMAIL_APP_PASSWORD)
-            server.send_message(msg)
-    except (smtplib.SMTPException, OSError) as e:
-        print(f"[warn] invariants email failed: {e}", file=sys.stderr)
+    error = _send_failure_email(fails)
+    if error:
+        print(f"[warn] invariants email failed: {error}; will retry next run", file=sys.stderr)
+        try:
+            PENDING_FILE.write_text(json.dumps({"day": today.isoformat(), "fails": fails, "error": error,
+                                                "failed_at": datetime.now().isoformat(timespec="minutes")}, indent=1))
+        except OSError as e:
+            print(f"[warn] could not save the pending invariants email: {e}", file=sys.stderr)
         return False
+    _clear_pending()
+    _mark_sent(today.isoformat(), fails)
+    return True
+
+
+def retry_pending_email():
+    """Send an invariants email that failed on an earlier run. Called at the
+    start of every run, quick runs included. True when it went out. Never raises."""
     try:
-        state.update({"sent_on": today.isoformat(), "fails": fails})   # keeps the other notes in the file (dark boards announced)
-        STATE_FILE.write_text(json.dumps(state, indent=1))
-    except OSError:
-        pass
+        pending = json.loads(PENDING_FILE.read_text())
+        fails, day = list(pending["fails"]), str(pending["day"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+    if not fails or not (jsa.GMAIL_ADDRESS and jsa.GMAIL_APP_PASSWORD):
+        return False
+    note = (f"Delayed: this is the invariants email from {day} ({pending.get('failed_at', 'time unknown')}). "
+            f"It did not send then ({pending.get('error', 'no reason recorded')}), so this run sent it.\n\n")
+    error = _send_failure_email(fails, note)
+    if error:
+        print(f"[warn] invariants email retry failed: {error}; will retry next run", file=sys.stderr)
+        return False
+    _clear_pending()
+    _mark_sent(day, fails)
+    print(f"Invariants email from {day} sent on retry ({len(fails)} failure(s)).")
     return True
 
 
@@ -454,7 +545,8 @@ def run(today=None, all_jobs=None, no_email=False, stats_today=None):
         urls = [j.get("url") for j in all_jobs if j.get("url")]
         fetched_keys = {jsa.posting_key(u) for u in urls} - {None}
         covered = {jsa._board_scope(u) for u in urls} - {None}
-    findings = check_rows(open_rows, applied_rows, closed_today, today, fetched_keys, covered)
+    findings = check_rows(open_rows, applied_rows, closed_today, today, fetched_keys, covered,
+                          agent_id=agent_user_id() if closed_today else None)
     findings += check_runs(today, stats_today)
     context = (f"{len(open_rows)} open rows, {len(applied_rows)} sent since {TRACKING_STARTS}, "
                f"{len(closed_today)} closed today" + ("" if all_jobs is None else f", {len(all_jobs)} postings fetched"))

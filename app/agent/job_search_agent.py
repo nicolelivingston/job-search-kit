@@ -31,6 +31,7 @@ from pathlib import Path
 from dotenv import load_dotenv
 import requests
 
+import ats_tools
 from ats_tools import fetch_all_confirmed, request_with_retry, run_concurrently, FETCHERS
 from ats_tools import HEADERS as FETCH_HEADERS
 from board_feeds import fetch_board_feeds, FEED_HOSTS
@@ -38,6 +39,7 @@ from linkedin_alerts import fetch_linkedin_alerts
 import lead_resolver
 import company_follow
 import fit_scoring
+import run_lock
 import run_stats
 from run_stats import STATS
 
@@ -141,7 +143,7 @@ def fetch_remotive():
             requests.get,
             "https://remotive.com/api/remote-jobs",
             params={"search": REMOTIVE_SEARCH} if REMOTIVE_SEARCH else None,
-            timeout=60,
+            timeout=ats_tools.FETCH_TIMEOUT, attempts=ats_tools.FETCH_ATTEMPTS,   # the shared fetch settings
         )
         resp.raise_for_status()
         for job in resp.json().get("jobs", []):
@@ -168,7 +170,7 @@ def fetch_remoteok():
             requests.get,
             "https://remoteok.com/api",
             headers={"User-Agent": _ks_user_agent()},
-            timeout=60,
+            timeout=ats_tools.FETCH_TIMEOUT, attempts=ats_tools.FETCH_ATTEMPTS,
         )
         resp.raise_for_status()
         data = resp.json()
@@ -535,6 +537,8 @@ def find_company_page(company_name):
 def create_company_page(company_name, ats_text):
     """Creates a stub Company page for a company we've never tracked before,
     flagged for manual follow-up via Monitoring/Risk Level/Verdict."""
+    if _lock_lost():
+        return None
     url = "https://api.notion.com/v1/pages"
     headers = {
         "Authorization": f"Bearer {NOTION_TOKEN}",
@@ -646,8 +650,31 @@ def fetch_company_profile(page_id):
     return profile
 
 
+# One run at a time (run_lock.py). True while this process is inside a
+# locked run. A run that slept past the lock's limit is taken over by the next
+# one; when it wakes, _lock_lost() stops it from writing beside the run that
+# replaced it (otherwise one posting can get a second and a third open row).
+_RUN_HOLDS_LOCK = False
+_LOCK_LOST_SAID = False
+
+
+def _lock_lost():
+    """True when this process is mid-run and the run lock is no longer its
+    own. Checked before every tracker write and between stages."""
+    global _LOCK_LOST_SAID
+    if not _RUN_HOLDS_LOCK or run_stats.DRY_RUN or run_lock.mine():
+        return False
+    if not _LOCK_LOST_SAID:
+        _LOCK_LOST_SAID = True
+        logger.warning("this run lost its lock to a newer run (it slept or stalled past the limit); "
+                       "it stops here and writes nothing more.")
+    return True
+
+
 def patch_page(page_id, properties=None, icon_url=None):
     """PATCH a page's properties and/or icon. Returns True on success."""
+    if _lock_lost():
+        return False
     payload = {}
     if properties:
         payload["properties"] = properties
@@ -868,6 +895,8 @@ def write_to_notion(job, result, flag, salary_min, ghost_note=None, evergreen=Fa
     if not NOTION_TOKEN:
         logger.warning("NOTION_TOKEN not set -- skipping Notion write.")
         return False
+    if _lock_lost():
+        return False
     url = "https://api.notion.com/v1/pages"
     headers = {
         "Authorization": f"Bearer {NOTION_TOKEN}",
@@ -1063,6 +1092,8 @@ def fetch_interested_rows():
 
 
 def update_status(page_id, status_name):
+    if _lock_lost():
+        return False
     url = f"https://api.notion.com/v1/pages/{page_id}"
     headers = {
         "Authorization": f"Bearer {NOTION_TOKEN}",
@@ -1701,12 +1732,22 @@ def posting_age_days(job, history=None, today=None):
         return None
 
 
+DIGEST_DAY_FILE = DATA_DIR / "digest_today.json"
+
+
 def write_digest(new_matches, written_count, closed_count, ghost_skipped=(), extra_sections=None,
-                 history=None, today=None):
-    """Overwrite a small skimmable summary of the latest run. Tier C rows
+                 history=None, today=None, run_kind="full", notes=None, now=None):
+    """Overwrite a small skimmable summary of the day so far. Tier C rows
     (hard-rule fails) are counted but not listed, so digests carry only
-    actionable items. Freshest Tier A first, so new postings get seen early."""
+    actionable items. Freshest Tier A first, so new postings get seen early.
+    The digest covers the whole day, not one run: every run (quick runs too)
+    adds itself to digest_today.json, and the file lists every actionable
+    match written today, with totals across the day's runs. Before this it
+    reported the daily full run alone and could say "0 new matches" on a day
+    the quick runs wrote rows. notes: lines for the top of the digest, such
+    as a missed-run alert (run_watch)."""
     today = today or datetime.now().date()
+    now = now or datetime.now()
     actionable = [m for m in new_matches if m[1]["tier"] in ("A", "B")]
     skipped_c = len(new_matches) - len(actionable)
 
@@ -1718,30 +1759,59 @@ def write_digest(new_matches, written_count, closed_count, ghost_skipped=(), ext
 
     def sort_key(m):
         age = posting_age_days(m[0], history, today)
-        return (m[1]["tier"], age if age is not None else 10_000, -m[1]["score"])
-    lines = [f"# Latest job agent run - {datetime.now().strftime('%Y-%m-%d %H:%M')}",
-             "",
-             f"{len(new_matches)} new match(es), {written_count} written to Notion, "
-             f"{closed_count} stale posting(s) closed, "
-             f"{len(ghost_skipped)} skipped as likely ghost posting(s), "
-             f"{skipped_c} auto-marked Skip or Tier C.", ""]
-    for job, result, flag, salary_min in sorted(actionable, key=sort_key):
+        return [m[1]["tier"], age if age is not None else 10_000, -m[1]["score"]]
+
+    try:
+        day = json.loads(DIGEST_DAY_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        day = {}
+    if not isinstance(day, dict) or day.get("date") != today.isoformat():
+        day = {"date": today.isoformat(), "runs": [], "items": {}, "ghost": {}, "extra": [], "notes": []}
+    day["runs"].append({"time": now.strftime("%H:%M"), "kind": run_kind, "new": len(new_matches),
+                        "written": written_count, "closed": closed_count,
+                        "ghost": len(ghost_skipped), "skipped_c": skipped_c})
+    for m in actionable:
+        job, result, flag, salary_min = m
         salary = f" | ${salary_min:,.0f}+" if salary_min else " | no range posted"
         verdict = f" | {result['verdict']}" if result["verdict"] else ""
-        lines.append(f"- **{job['title']}** at {job['company']} - Tier {result['tier']}, "
-                     f"{result['score']}/100{salary}{verdict} | {age_label(job)}\n  {result['evidence'][:160]}\n  {job['url']}")
-    if not actionable:
-        lines.append("_No new Tier A or B matches this run._")
-    if ghost_skipped:
-        lines.append("\n## Skipped as likely ghost postings (not written to Notion)")
-        for job, note in ghost_skipped:
-            lines.append(f"- **{job['title']}** at {job['company']} - {note}\n  {job['url']}")
-    for section in extra_sections or []:
+        line = (f"- **{job['title']}** at {job['company']} - Tier {result['tier']}, "
+                f"{result['score']}/100{salary}{verdict} | {age_label(job)}\n  {result['evidence'][:160]}\n  {job['url']}")
+        day["items"][job.get("id") or job.get("url")] = {"line": line, "sort": sort_key(m)}
+    for job, note in ghost_skipped:
+        day["ghost"][job.get("id") or job.get("url")] = f"- **{job['title']}** at {job['company']} - {note}\n  {job['url']}"
+    if run_kind == "full":
+        day["extra"] = list(extra_sections or [])   # Sunday list, candidate screen: the latest full run's
+    for n in notes or []:
+        if n not in day["notes"]:
+            day["notes"].append(n)
+
+    runs = day["runs"]
+    total = lambda k: sum(r.get(k, 0) for r in runs)  # noqa: E731
+    run_list = ", ".join(f"{r['time']} {r['kind']}" for r in runs)
+    lines = [f"# Job agent digest - {today.isoformat()} (updated {now.strftime('%H:%M')})",
+             "",
+             f"Today so far, {len(runs)} run{'s' if len(runs) != 1 else ''} ({run_list}): "
+             f"{total('new')} new match(es), {total('written')} written to the tracker, "
+             f"{total('closed')} stale posting(s) closed, "
+             f"{total('ghost')} skipped as likely ghost posting(s), "
+             f"{total('skipped_c')} Poor fit or Tier C (counted, not listed).", ""]
+    for n in day["notes"]:
+        lines.append(f"**{n}**")
+        lines.append("")
+    items = sorted(day["items"].values(), key=lambda it: it["sort"])
+    lines += [it["line"] for it in items]
+    if not items:
+        lines.append("_No new Tier A or B matches today._")
+    if day["ghost"]:
+        lines.append("\n## Skipped as likely ghost postings (not written to the tracker)")
+        lines += list(day["ghost"].values())
+    for section in day["extra"]:
         lines.append("")
         lines.append(section)
-    lines.append("\nFull history: agent.log. Review in Notion: Applications → Triage queue view.")
+    lines.append("\nFull history: agent.log. Review in your tracker: Applications, Triage queue view.")
     try:
-        DIGEST_FILE.write_text("\n".join(lines))
+        DIGEST_DAY_FILE.write_text(json.dumps(day, indent=1), encoding="utf-8")
+        DIGEST_FILE.write_text("\n".join(lines), encoding="utf-8")
     except OSError as e:
         logger.warning(f"Could not write digest file: {e}")
 
@@ -1976,6 +2046,24 @@ def cap_kept_poor_fit(props, result):
         text + f" Score capped at {cap}: Poor fit kept from the daily refresh screen.")[:1900]
 
 
+def cap_kept_possible_fit(props, result):
+    """Fit scoring v4.4: when the daily refresh screen turned the agent's
+    Strong fit into Possible fit (it read a required item the keywords
+    missed), the written score follows it, so a Possible fit never sorts
+    above the user's Strong fits. Same cap as one missing requirement (Tier
+    B); the breakdown keeps the score before the cap and calls it a near miss
+    so the row isn't lost among the other capped rows."""
+    cap = fit_scoring.MIN_CAP_ONE
+    if result.get("verdict") != "Strong fit" or result["score"] <= cap:
+        return
+    props["Role Fit Score"] = {"number": round(cap / 10, 1)}
+    props["Research Tier"] = {"select": {"name": fit_scoring.TIER_NAMES["B"]}}
+    text = props["Score Breakdown"]["rich_text"][0]["text"]["content"]
+    props["Score Breakdown"]["rich_text"][0]["text"]["content"] = (
+        text + f" Score capped at {cap}: near miss ({result['score']}/100 before the cap), "
+               "Possible fit kept from the daily refresh screen.")[:1900]
+
+
 def rescore_page(page, today):
     """Score one open row from its stored fields and patch it. the user's
     verdicts and labels are never overridden. Returns 1 if patched."""
@@ -2028,12 +2116,18 @@ def rescore_page(page, today):
             props.pop("Overall Verdict", None)
         if existing_verdict == "Poor fit":
             cap_kept_poor_fit(props, result)
+        elif existing_verdict == "Possible fit":
+            cap_kept_possible_fit(props, result)
     if not snapshot:
         # Without the posting text the work-type match is title-only; say so.
         props["Score Breakdown"]["rich_text"][0]["text"]["content"] = (
             NO_SNAPSHOT_TAG + " (title-only score; refresh fills it). " + result["breakdown"])[:1900]
     if _sel(p, "Domain Tier"):
         props.pop("Domain Tier", None)  # already assigned, don't churn it
+    if not _sel(p, "Pay Basis"):
+        # rows made by hand, or before Pay Basis was written, sat blank; fill
+        # it the way a new row is filled
+        props["Pay Basis"] = {"select": {"name": "Base" if salary else "Not posted"}}
     if patch_page(page["id"], props):
         if company_page_id:
             company_tier_update(company_page_id, profile, result["tier"])
@@ -2617,6 +2711,40 @@ def _settings_update():
         print(f"[warn] settings update check failed: {type(e).__name__}: {e}", file=sys.stderr)
 
 
+# ---------------------------------------------------------------------------
+# A feed copy of a posting the company's own board already carried. A job
+# feed can list a role weeks after the company's board did, under a new id.
+# The main loop skipped the board posting's id (seen on an earlier run) before
+# it recorded the company and title, so the feed copy was written as a new
+# role: the feed's link, today as its posted date, no age deduction, top of the
+# list. Now the board posting stands in for its feed copy and goes through
+# the same checks as any posting.
+# ---------------------------------------------------------------------------
+def _role_key(job):
+    return (lead_resolver.norm_company(job.get("company", "")), norm_title(job.get("title", "")))
+
+
+def board_postings_by_role(all_jobs):
+    """{role key: [the company's own board postings for that role]} for this fetch."""
+    roles = {}
+    for job in all_jobs:
+        if job.get("ats_platform") and job.get("company", "").strip():
+            roles.setdefault(_role_key(job), []).append(job)
+    return roles
+
+
+def board_copy_of(feed_job, board_jobs, today_str):
+    """The board posting to use in place of `feed_job`: the first one that
+    clears the filters (a US and a Canada twin can share a title), else the
+    first. Its Notes record where the copy turned up."""
+    twin = next((j for j in board_jobs if not get_rejection_reason(j)), board_jobs[0])
+    job = dict(twin)
+    where = feed_job.get("source") if feed_job.get("source") not in (None, "", "Other") else "a job feed"
+    job["notes_extra"] = (f"Also listed on {where} ({feed_job.get('url', '')}), first seen there {today_str}; "
+                          "the company's own posting is used, with its own date.")
+    return job
+
+
 NETCHECK_URLS = _S("agent.NETCHECK_URLS", default=["https://boards-api.greenhouse.io/v1/boards",
                                                  "https://api.ashbyhq.com/posting-api/job-board",
                                                  "https://remotive.com/api/remote-jobs"])
@@ -2657,8 +2785,10 @@ def fetch_all_sources():
                ("company boards", fetch_all_confirmed), ("feeds", fetch_board_feeds),
                ("LinkedIn alerts", fetch_linkedin_alerts)]
     # company boards and feeds run their own inner pools, so the outer budget
-    # is generous; each inner source still has its own budget.
-    results = run_concurrently(sources, workers=len(sources), budget=600, label="source")
+    # is generous; each inner source still has its own budget. The budget is
+    # ats_tools.FETCH_STAGE_BUDGET, counted per source from its own start, and
+    # the fetch stage ends when it does.
+    results = run_concurrently(sources, workers=len(sources), budget=ats_tools.FETCH_STAGE_BUDGET, label="source")
     all_jobs = []
     for name, _fn in sources:
         jobs, seconds, err = results[name]
@@ -2670,27 +2800,104 @@ def fetch_all_sources():
     return all_jobs
 
 
+def send_alert(subject, body):
+    """A desktop notification (and the tracker banner), plus an email to the
+    user's own inbox when email is set up. True when either went out. Never
+    raises."""
+    try:
+        notify(subject, body.strip().splitlines()[0][:240])
+        shown = True
+    except Exception:   # noqa: BLE001
+        shown = False
+    if not (GMAIL_ADDRESS and GMAIL_APP_PASSWORD):
+        return shown
+    msg = MIMEText(body)
+    msg["Subject"] = subject
+    msg["From"] = GMAIL_ADDRESS
+    msg["To"] = GMAIL_ADDRESS   # the user's own inbox only
+    try:
+        with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=30) as server:
+            server.login(GMAIL_ADDRESS, GMAIL_APP_PASSWORD)
+            server.send_message(msg)
+        return True
+    except (smtplib.SMTPException, OSError) as e:
+        logger.warning(f"email failed ({subject}): {e}")
+        return shown
+
+
+def missed_run_note(now=None):
+    """Missed-run alert (run_watch): tells the user once per gap of a day's
+    worth of scheduled runs and returns the line for the digest, else None.
+    Never breaks the run."""
+    if run_stats.DRY_RUN:
+        return None
+    try:
+        import run_watch
+        return run_watch.check(run_watch.recorded_run_times(run_stats.read_recent(7)),
+                               now or datetime.now(), send=send_alert)
+    except Exception as e:   # noqa: BLE001
+        logger.warning(f"missed-run check failed: {e}")
+        return None
+
+
 def main(quick=False):
     """quick=True (the daytime --quick runs, Oct 25, 2026): fetch, write new
-    rows, and send fresh Tier A alerts, then stop. Tracker maintenance, the
-    digest file, and the market snapshot stay with the 8am full run.
+    rows, and send fresh Tier A alerts, then stop. Tracker maintenance and
+    the market snapshot stay with the daily full run; the digest covers the
+    whole day.
     v4.0 (Nov 7, 2026): a quick run that finds no full run in the last
     FULL_RUN_MAX_AGE_HOURS (the laptop slept through 8am) runs as the full run
-    instead, so the digest, rescoring, and stale-close never skip a day."""
+    instead, so the digest, rescoring, and stale-close never skip a day.
+    One run at a time: the run takes the run lock first; a second process
+    logs one line and exits (run_lock.py). Dry runs take no lock."""
+    global _RUN_HOLDS_LOCK, _LOCK_LOST_SAID
+    became_full = None
     if quick and not run_stats.DRY_RUN:
         age = hours_since_last_full_run()
         if age is None or age > FULL_RUN_MAX_AGE_HOURS:
-            print(f"\nNo full run in the last {FULL_RUN_MAX_AGE_HOURS} hours"
-                  f"{'' if age is None else f' ({age:.0f}h ago)'}; running the full run instead of a quick one.")
+            became_full = (f"\nNo full run in the last {FULL_RUN_MAX_AGE_HOURS} hours"
+                           f"{'' if age is None else f' ({age:.0f}h ago)'}; running the full run instead of a quick one.")
             quick = False
+    if run_stats.DRY_RUN:
+        return _run(quick)
+    ok, note = run_lock.acquire("quick" if quick else "full", wait=0 if quick else run_lock.FULL_RUN_WAIT)
+    if not ok:
+        print(f"\n=== {'Quick run' if quick else 'Run'} skipped {datetime.now().isoformat(timespec='seconds')}: "
+              f"{note}. Nothing fetched or written. ===")
+        sys.stdout.flush()
+        return None
+    if became_full:
+        print(became_full)
+    if note:
+        logger.warning(note)
+    _RUN_HOLDS_LOCK, _LOCK_LOST_SAID = True, False
+    try:
+        return _run(quick)
+    finally:
+        _RUN_HOLDS_LOCK = False
+        run_lock.release()
+
+
+def _run(quick=False):
+    """The run itself; main() decides quick or full and holds the lock."""
     print(f"\n=== {'Quick run' if quick else 'Run'} started {datetime.now().isoformat(timespec='seconds')} ===")
     _settings_update()
     sys.stdout.flush()
     if not network_ok():
         print("[warn] no network (none of the probe hosts answered); run skipped, the next scheduled run retries.", file=sys.stderr)
         return
+    if not run_stats.DRY_RUN:
+        # an invariants email that failed to send on an earlier run goes out now
+        try:
+            import invariants
+            invariants.retry_pending_email()
+        except Exception as e:   # noqa: BLE001
+            logger.warning(f"invariants email retry failed to run: {e}")
     if not check_notion_schema():
         return
+    watch_note = missed_run_note()
+    if watch_note:
+        logger.warning(watch_note)
     today = datetime.now().date()
     today_str = today.isoformat()
     seen = load_seen()
@@ -2727,6 +2934,8 @@ def main(quick=False):
     written_count = 0
     already_tracked = 0
     seen_company_title = set()
+    board_roles = board_postings_by_role(all_jobs)   # see board_copy_of
+    board_judged = set()                             # roles whose board posting was judged in this run
     for job in all_jobs:
         # History sees every posting with a title on the list, including ones the location
         # filter rejects: the city-sprayed variants of a remote role are
@@ -2736,6 +2945,26 @@ def main(quick=False):
             key = record_sighting(history, job, today_str)
         if job["id"] in seen:
             continue
+        ids = {job["id"]}   # every id this pass settles (two when a board posting stands in for its feed copy)
+        role = _role_key(job)
+        if job.get("ats_platform"):
+            board_judged.add(role)
+        elif role in board_roles:
+            if role in board_judged:
+                (logger.info if key else logger.debug)(
+                    "Not written: %r @ %r from %s: the company's own board posting was judged in this run; "
+                    "its result stands", job["title"], job["company"], job.get("source") or "a feed")
+                seen.add(job["id"])
+                continue
+            # The board posting was seen on an earlier run and this copy is
+            # new: the board posting is checked in its place.
+            feed_job, job = job, board_copy_of(job, board_roles[role], today_str)
+            ids.add(job["id"])
+            board_judged.add(role)
+            key = history_key(job) if matches_title(job["title"]) else None
+            logger.info("Feed copy of a board posting seen before: %r @ %r on %s. The board posting (%s) is "
+                        "checked in its place, with its own link and date.",
+                        feed_job["title"], feed_job["company"], feed_job.get("source") or "a feed", job["id"])
         reason = get_rejection_reason(job)
         if reason:
             # A posting with a title on the user's list that is dropped says
@@ -2744,14 +2973,14 @@ def main(quick=False):
             # the personal system, Nov 16, 2026; NIC-43 and NIC-49.
             (logger.info if key else logger.debug)(
                 "Not written: %r @ %r: %s", job["title"], job["company"], reason)
-            seen.add(job["id"])
+            seen.update(ids)
             continue
         _legacy_score, flag, salary_min = score_job(job)
         if flag == "Excluded":
             word = excluded_industry_word(f"{job['title']} {job['company']} {job['description']}")
             logger.info("Not written: %r @ %r: excluded industry (%r is on your list)",
                         job["title"], job["company"], word)
-            seen.add(job["id"])
+            seen.update(ids)
             continue  # never surface hard-excluded postings at all
 
         dedupe_key = (job["company"].strip().lower(),
@@ -2759,7 +2988,7 @@ def main(quick=False):
         if dedupe_key in seen_company_title:
             logger.info("Not written: %r @ %r: same role already handled from another source this run",
                         job["title"], job["company"])
-            seen.add(job["id"])
+            seen.update(ids)
             continue  # same role from a different source -- one Notion row, not two
         seen_company_title.add(dedupe_key)
 
@@ -2771,7 +3000,7 @@ def main(quick=False):
             # a new Interested row.
             logger.info("Already tracked, not re-adding: %r @ %r", job["title"], job["company"])
             already_tracked += 1
-            seen.add(job["id"])
+            seen.update(ids)
             continue
 
         ghost_note, evergreen, ghost_skip, repost_of_tracked = assess_posting_health(
@@ -2781,11 +3010,11 @@ def main(quick=False):
             # last 30 days; a repost should not create a second row.
             logger.info("Repost of tracked role, not re-adding: %r @ %r",
                         job["title"], job["company"])
-            seen.add(job["id"])
+            seen.update(ids)
             continue
         if ghost_skip:
             ghost_skipped.append((job, ghost_note))
-            seen.add(job["id"])
+            seen.update(ids)
             continue
 
         # Fit scoring v2: hard rules from the user's criteria, work-type match
@@ -2798,7 +3027,7 @@ def main(quick=False):
                            history=history):
             written_count += 1
             written_matches.append((job, result, flag, salary_min))
-            seen.add(job["id"])
+            seen.update(ids)
             if key:
                 history.setdefault(key, {"ids": {}, "locations": {}})["last_written"] = today_str
         # else: leave unseen so a transient failure (e.g. a timeout) gets
@@ -2806,6 +3035,8 @@ def main(quick=False):
 
     STATS.stages["score_and_write"] = {"seconds": round(__import__("time").time() - _t_score, 1),
                                        "notion_calls": STATS.calls["notion:page_create"] + STATS.calls["notion:page_read"]}
+    if _lock_lost():
+        return   # a newer run owns the state files and the tracker now
     if run_stats.DRY_RUN:
         print("DRY RUN: seen_jobs.json and posting_history.json left untouched.")
     else:
@@ -2829,12 +3060,17 @@ def main(quick=False):
     if quick:
         if written_count and not run_stats.DRY_RUN:
             notify("Job agent", f"{written_count} new match(es) in your Applications tracker.")
-        print("Quick run done (maintenance, digest, and snapshot run at 8am).")
+        if not run_stats.DRY_RUN:   # quick runs add themselves to the day's digest
+            write_digest(new_matches, written_count, 0, ghost_skipped, history=history, today=today,
+                         run_kind="quick", notes=[watch_note] if watch_note else None)
+        print("Quick run done (maintenance and snapshot run with the daily full run; the digest covers the day).")
         write_tracker_snapshot()
         print(STATS.summary_line())
         STATS.write("quick")
         return
 
+    if _lock_lost():
+        return
     with STATS.stage("close_stale"):
         closed_count = close_stale_postings(all_jobs)
     print(f"{closed_count} stale posting(s) marked Closed.")
@@ -2932,7 +3168,8 @@ def main(quick=False):
         print("DRY RUN: digest, market snapshot, and text digest skipped.")
     else:
         write_digest(new_matches, written_count, closed_count, ghost_skipped,
-                     extra_sections=extra or None, history=history, today=today)
+                     extra_sections=extra or None, history=history, today=today,
+                     notes=[watch_note] if watch_note else None)
         maybe_refresh_market_snapshot(today)
         send_text_digest(new_matches)
 
