@@ -180,7 +180,11 @@ Version notes
         customers no longer reads as "Travel 60%" and leaves the posting
         out. A range reads as its high end ("10-25% travel" is 25), and the
         first travel requirement in the posting is the one that counts
-        (agent_tests/test_travel_requirement.py).
+        (agent_tests/test_travel_requirement.py). Stretch rows follow the
+        user's work-location choice: when "remote_only" isn't set in
+        fit_scoring.STRETCH, it is on for a remote-only search and off for a
+        user who accepts hybrid or onsite work, so that user sees a hybrid
+        stretch row without a second switch (agent_tests/test_scoring_v45.py).
 """
 
 import html
@@ -1259,7 +1263,18 @@ _STRETCH = _S("fit_scoring.STRETCH", default={}) or {}
 STRETCH_PAY_MIN = _STRETCH.get("pay_min")
 STRETCH_MISSES = int(_STRETCH.get("misses", 2))
 STRETCH_CAP = int(_STRETCH.get("cap", 59))
-STRETCH_REMOTE_ONLY = bool(_STRETCH.get("remote_only", True))
+
+
+def stretch_remote_only(setting, work_mode):
+    """Whether stretch rows are kept to postings known to be remote. The
+    user's own "remote_only" wins when it is set. Left unset, it follows the
+    user's work-location choice (v4.5): on for a remote-only search, off for
+    a user who accepts hybrid or onsite work, whose own office rules in the
+    hard screen already decide which of those postings pass."""
+    return (work_mode == "remote") if setting is None else bool(setting)
+
+
+STRETCH_REMOTE_ONLY = stretch_remote_only(_STRETCH.get("remote_only"), WORK_MODE)
 
 # v4.4: lane bonus (off unless the user names a lane). Points before the caps
 # when the company carries one of the lane's fields (DOMAIN_SCORES names), the
