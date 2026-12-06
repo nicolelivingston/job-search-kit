@@ -142,7 +142,7 @@ class SharedTimeout(unittest.TestCase):
             stack.enter_context(mock.patch.object(jsa.logger, "warning", lambda *a, **k: None))
             for fn in (jsa.fetch_remotive, jsa.fetch_remoteok, board_feeds.fetch_weworkremotely,
                        board_feeds.fetch_himalayas, board_feeds.fetch_working_nomads,
-                       lambda: ats_tools.fetch_workday("acme", "wd1", "External")):
+                       lambda: ats_tools.fetch_smartrecruiters("acme")):
                 try:
                     fn()
                 except requests.RequestException:

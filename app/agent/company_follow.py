@@ -15,7 +15,8 @@ How a board is confirmed (a guessed address can be another company's board):
   2. the same role is on the board under an address guessed from the company's
      name (the same title at a same-named company is the proof).
 A board that exists but doesn't list the role is never followed on a guess.
-Workday is never followed here: it is opt-in per company (SOURCES.md).
+Workday and Rippling boards are never followed here: the kit never reads
+them (SOURCES.md).
 
 What is kept, in found_boards.json in the data folder (never in the user's
 settings, which stay the user's own answers):

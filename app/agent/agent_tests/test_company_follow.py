@@ -98,7 +98,7 @@ class Follow(unittest.TestCase):
         self.assertEqual(self.asked, [])
         cf.find_board("Tessaway", TITLE, cache=cache, today=TODAY + timedelta(days=15), fetch=self.fetch)
         self.assertTrue(self.asked)
-        # Workday is opt-in per company and never followed this way
+        # Workday boards are never read, so never followed this way
         self.assertIsNone(cf.find_board("Paylane", TITLE, "https://paylane.wd5.myworkdayjobs.com/Careers/job/Remote/x_R-9100003",
                                         cache={}, today=TODAY, fetch=self.fetch))
 

@@ -10,6 +10,7 @@ Plain-words notes for each release, newest first. A kit that's already installed
 - **Pay from Ashby and Lever boards.** When a company posts a salary range in its board's own pay field, the kit reads it, so those postings stop showing pay as "Not posted". A row already in your tracker gets its pay on the next full run and is scored again in that run.
 
 **Changed**
+- **Workday boards are no longer read.** Workday's terms bar robots and data mining on its sites and its APIs, and a company's Workday job board loads its jobs from those APIs, so the kit stops reading them, even ones you turned on. A company on Workday is one to check by hand, and its open rows stay as they are. Links to LinkedIn and Workday are never opened either: when you add one of those postings, paste its text too.
 - **Stretch rows follow where you said you'd work.** If you turned on stretch rows (`fit_scoring.STRETCH`) and you accept hybrid or onsite work, those postings now count without a second switch. For a remote-only search nothing changes, and if you set `remote_only` yourself, it stays as you set it.
 
 **Fixed**

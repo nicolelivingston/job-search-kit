@@ -10,7 +10,7 @@ wizard writes their settings and installs the schedule.
   - `criteria.json`: title keywords, reject lists, pay floor and target, hard
     Skip rules, domain scores, company tiers, level rules, freshness bands
   - `companies.json`: target company job boards (Greenhouse, Lever, Ashby,
-    Workday, custom sites)
+    SmartRecruiters, Workable, custom sites)
   - `app.json`: `"tracker": "local"` (built-in tracker, the default) or
     `"notion"`, and the run `"schedule"`
   - `paths.json`: the evidence bank folder, bank file name, and data folder
