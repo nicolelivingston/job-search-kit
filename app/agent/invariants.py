@@ -37,9 +37,10 @@ sys.path.insert(0, str(HERE))
 import job_search_agent as jsa   # noqa: E402
 import fit_scoring               # noqa: E402
 import run_stats                 # noqa: E402
-from ats_tools import request_with_retry, followed_companies   # noqa: E402
+from ats_tools import request_with_retry, followed_companies, SCRAPER_PLATFORMS   # noqa: E402
 
 LAST_FILE = _ks_data_dir() / "invariants_last.md"
+TIER_SINCE_FILE = _ks_data_dir() / "tier_since.json"   # {row id: {"tier", "since"}} for open rows (check 6)
 STATE_FILE = _ks_data_dir() / "invariants_state.json"
 PENDING_FILE = _ks_data_dir() / "invariants_email_pending.json"   # a failure email that did not send, retried next run
 LOG_FILE = _ks_data_dir() / "agent.log"
@@ -133,8 +134,38 @@ def agent_user_id():
         return None
 
 
+_SCREEN_DATE_RE = re.compile(r"Qualifications screened (\d{4}-\d{2}-\d{2})")
+
+
+def update_tier_since(open_rows, today, path=None):
+    """{row id: {"tier", "since"}} for today's open rows: the day each row
+    took its current Research Tier, as far as these runs have seen. A row
+    seen for the first time gets today. Closed rows drop out. Written back to
+    `path` (TIER_SINCE_FILE). Never raises."""
+    path = path or TIER_SINCE_FILE
+    try:
+        old = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        old = {}
+    if not isinstance(old, dict):
+        old = {}
+    out = {}
+    for r in open_rows:
+        if not r.get("id"):
+            continue
+        prev = old.get(r["id"]) if isinstance(old.get(r["id"]), dict) else {}
+        tier = r.get("tier") or ""
+        out[r["id"]] = prev if prev.get("tier") == tier and prev.get("since") else \
+            {"tier": tier, "since": today.isoformat()}
+    try:
+        path.write_text(json.dumps(out, indent=1, sort_keys=True), encoding="utf-8")
+    except OSError:
+        pass
+    return out
+
+
 def check_rows(open_rows, applied_rows, closed_today, today, fetched_keys=None, covered_boards=None,
-               agent_id=None):
+               agent_id=None, tier_since=None):
     out = []
     F, W = "FAIL", "WARN"
     today_iso = today.isoformat()
@@ -178,9 +209,15 @@ def check_rows(open_rows, applied_rows, closed_today, today, fetched_keys=None, 
                             if no_pay_basis else f"no posted pay but {r['tier']}: {_name(r)}")))
         elif no_pay_basis and current:
             out.append((W, f"Pay Basis is blank (set Base or Not posted): {_name(r)}"))
-        # 6. research spend on Tier C
+        # 6. research spend on Tier C. A screen's text is kept on purpose when
+        #    a rescore drops the row to C, so only a screen dated on or after
+        #    the day the row went to C is spend. No tier date, no flag.
         if r["tier"] == TIER_C and "Qualifications screened" in (r["label"] or ""):
-            out.append((W, f"Tier C row carries a daily-refresh screen (spend on a C): {_name(r)}"))
+            went_c = ((tier_since or {}).get(r.get("id")) or {}).get("since")
+            screens = _SCREEN_DATE_RE.findall(r["label"] or "")
+            if went_c and screens and max(screens) >= went_c:
+                out.append((W, f"Tier C row screened by the daily refresh on {max(screens)}, after it went to "
+                               f"Tier C on {went_c} (spend on a C): {_name(r)}"))
         # 7. Posted Date filled once the row is 2 days old
         if not r["posted"] and r["created"] and jsa._days_since(r["created"], today) >= 2:
             out.append((W, f"no Posted Date after {jsa._days_since(r['created'], today)} days: {_name(r)}"))
@@ -193,7 +230,10 @@ def check_rows(open_rows, applied_rows, closed_today, today, fetched_keys=None, 
         # 9. a fetched-board posting not seen for 7+ days should have closed
         if covered_boards and r["url"]:
             scope = jsa._board_scope(r["url"])
-            if scope in covered_boards and r["verified"] and jsa._days_since(r["verified"], today) >= 7:
+            # only boards the stale closer judges: a job site read by feed and
+            # LinkedIn drop older postings while the job is open (jsa.closer_judges)
+            if scope in covered_boards and jsa.closer_judges(scope) and r["verified"] \
+                    and jsa._days_since(r["verified"], today) >= 7:
                 out.append((W, f"on a fetched board but not verified in {jsa._days_since(r['verified'], today)} days: {_name(r)}"))
         # 10. a live posting must not be stamped as verified without being in today's fetch
         if fetched_keys is not None and r["verified"] == today_iso and r["url"]:
@@ -303,6 +343,8 @@ def board_health(log_text, today, boards):
         if last_state:                         # listing postings now
             continue
         ok = b.get("zero_ok")
+        if b.get("platform") in SCRAPER_PLATFORMS:
+            ok = None   # a page scraper's 0 proves nothing, so no hand check quiets it
         if ok:
             try:
                 if (today - date.fromisoformat(str(ok))).days < ZERO_OK_DAYS:
@@ -545,8 +587,9 @@ def run(today=None, all_jobs=None, no_email=False, stats_today=None):
         urls = [j.get("url") for j in all_jobs if j.get("url")]
         fetched_keys = {jsa.posting_key(u) for u in urls} - {None}
         covered = {jsa._board_scope(u) for u in urls} - {None}
+    tier_since = update_tier_since(open_rows, today)
     findings = check_rows(open_rows, applied_rows, closed_today, today, fetched_keys, covered,
-                          agent_id=agent_user_id() if closed_today else None)
+                          agent_id=agent_user_id() if closed_today else None, tier_since=tier_since)
     findings += check_runs(today, stats_today)
     context = (f"{len(open_rows)} open rows, {len(applied_rows)} sent since {TRACKING_STARTS}, "
                f"{len(closed_today)} closed today" + ("" if all_jobs is None else f", {len(all_jobs)} postings fetched"))

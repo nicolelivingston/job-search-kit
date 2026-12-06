@@ -260,7 +260,8 @@ STATIC_PATTERNS = {
     "workday": r"([a-zA-Z0-9\-]+)\.wd\d+\.myworkdayjobs\.com",
     "smartrecruiters": r"jobs\.smartrecruiters\.com/([a-zA-Z0-9\-]+)",
     "recruitee": r"([a-zA-Z0-9\-]+)\.recruitee\.com",
-    "workable": r"apply\.workable\.com/([a-zA-Z0-9\-]+)",
+    # the company's board path; "/j/<code>" (a short job link) and "/api/" name no company
+    "workable": r"apply\.workable\.com/(?!(?:j|api)(?:/|$))([a-zA-Z0-9\-]+)",
 }
 
 # Hints that a JS-rendered page pulls from a given ATS even when the board URL
@@ -727,13 +728,70 @@ def fetch_smartrecruiters(slug):
     return _fetch_details(jobs, detail, f"SmartRecruiters:{slug}")
 
 
+def _workable_location(job):
+    """City, state, and country in one line, with remote or hybrid said in
+    words ("Remote, Columbus, Ohio, United States")."""
+    seen, where = set(), []
+    for part in (job.get("city"), job.get("state"), job.get("country")):
+        if isinstance(part, str) and part.strip() and part.strip().lower() not in seen:
+            seen.add(part.strip().lower())
+            where.append(part.strip())
+    loc = ", ".join(where)
+    kind = str(job.get("workplace_type") or "").lower()
+    if (job.get("telecommuting") is True or kind == "remote") and "remote" not in loc.lower():
+        loc = f"Remote, {loc}" if loc else "Remote"
+    elif kind == "hybrid" and "hybrid" not in loc.lower():
+        loc = f"{loc} (Hybrid)".strip()
+    return loc
+
+
+def fetch_workable(slug):
+    """Workable's public jobs endpoint, the one its help center gives for
+    listing an account's published jobs (no key needed; SOURCES.md):
+    GET https://www.workable.com/api/accounts/{slug}?details=true
+    -> {"name", "description", "jobs": [...]}. An answer in any other shape
+    raises, so the board shows as failed and never as a quiet 0. A job's own
+    page is https://apply.workable.com/{slug}/j/{shortcode}/, the company's
+    board path, so each company is its own board."""
+    url = f"https://www.workable.com/api/accounts/{slug}?details=true"
+    resp = request_with_retry(requests.get, url, headers=HEADERS, timeout=FETCH_TIMEOUT, attempts=FETCH_ATTEMPTS)
+    resp.raise_for_status()
+    data = resp.json()
+    if not isinstance(data, dict) or not isinstance(data.get("jobs"), list):
+        raise ValueError(f"Workable {slug}: unexpected answer {str(data)[:80]}")
+    jobs = []
+    for job in data["jobs"]:
+        if not isinstance(job, dict) or not job.get("shortcode"):
+            continue
+        code = str(job["shortcode"])
+        jobs.append({
+            "source": f"Workable:{slug}",
+            "id": f"workable-{slug}-{code}",
+            "title": job.get("title") or "",
+            "company": slug,
+            "url": f"https://apply.workable.com/{slug}/j/{code}/",
+            "location": _workable_location(job),
+            "published": str(job.get("published_on") or job.get("created_at") or "")[:10],
+            "salary_text": "",
+            "description": _strip_html(job.get("description") if isinstance(job.get("description"), str) else ""),
+        })
+    return jobs
+
+
 FETCHERS = {
     "greenhouse": fetch_greenhouse,
     "lever": fetch_lever,
     "ashby": fetch_ashby,
     "workday": lambda params: fetch_workday(**params) if params else [],
     "smartrecruiters": fetch_smartrecruiters,
+    "workable": fetch_workable,
 }
+
+# Boards read by scraping a careers page rather than asking a board's feed.
+# A page scraper can read 0 forever after the page changes, so a hand check
+# ("zero_ok") never quiets one (invariants.board_health). The kit has no page
+# scraper today; a reader added here later is covered from its first run.
+SCRAPER_PLATFORMS = frozenset()
 
 
 # Workday is opt-in per company (decided Nov 1, 2026): Workday's own site terms
@@ -801,11 +859,15 @@ def fetch_all_confirmed():
     order. Failed and abandoned boards are warned about and skipped; the
     slowest boards are named."""
     def _on(c):
-        # The kit reads a Workday board only when its entry has workday_ok (see SOURCES.md).
-        return not (c.get("platform") == "workday" and c.get("workday_ok") is not True)
+        # The kit reads a Workday board only when its entry has workday_ok (see SOURCES.md),
+        # and never a kind of board it has no reader for (it would fail on every run).
+        return c.get("platform") in FETCHERS and not (c.get("platform") == "workday" and c.get("workday_ok") is not True)
     companies = followed_companies()
     for company in companies:
-        if not _on(company):
+        if company.get("platform") not in FETCHERS:
+            print(f"  {company['name']}: skipped (the kit has no reader for a {company.get('platform')} board; "
+                  "check its careers page by hand)", file=sys.stderr)
+        elif not _on(company):
             print(f"  {company['name']}: skipped (Workday board is off; turn it on in Setup if you want it read)", file=sys.stderr)
     results = run_concurrently([(c["name"], (lambda c=c: _fetch_company(c))) for c in companies if _on(c)],
                                label="board", total=max(FETCH_SOURCE_BUDGET, FETCH_STAGE_BUDGET - FETCH_STAGE_SLACK))

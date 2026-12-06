@@ -770,6 +770,24 @@ _RUN_HOLDS_LOCK = False
 _LOCK_LOST_SAID = False
 
 
+def run_post_invariants(today, all_jobs):
+    """Run the post-run invariants. Skipped when this run lost its lock: it
+    slept, a newer run took over and wrote rows its own fetch never saw, so
+    its check would report the newer run's rows as failures. Never raises.
+    True when the check ran."""
+    if _lock_lost():
+        logger.warning("invariants skipped: this run lost its lock, so its fetch is older than rows "
+                       "the newer run wrote")
+        return False
+    try:
+        import invariants
+        invariants.run_after_agent(today, all_jobs=all_jobs)
+        return True
+    except Exception as e:   # noqa: BLE001
+        logger.warning(f"invariants check failed to run: {e}")
+        return False
+
+
 def _lock_lost():
     """True when this process is mid-run and the run lock is no longer its
     own. Checked before every tracker write and between stages."""
@@ -1256,10 +1274,20 @@ def _board_scope(url):
     if not host:
         return None
     segs = [seg for seg in parts.path.split("/") if seg]
-    board_hosts = ("greenhouse.io", "lever.co", "ashbyhq.com", "myworkdayjobs.com", "smartrecruiters.com")
+    board_hosts = ("greenhouse.io", "lever.co", "ashbyhq.com", "myworkdayjobs.com", "smartrecruiters.com",
+                   "workable.com")
     if host.endswith(board_hosts) and segs:
         return (host, segs[0])
     return (host, "")
+
+
+def closer_judges(scope):
+    """True when the stale closer judges postings from this board scope. Job
+    sites read by feed and LinkedIn only list recent postings, so a posting
+    missing from them says nothing about the job; those rows are left alone.
+    invariants.py uses the same rule for its not-verified check, so the two
+    can't disagree about which rows should have closed."""
+    return bool(scope) and not scope[0].endswith(FEED_HOSTS + ("linkedin.com",))
 
 
 # What a board says when asked about one posting (ask_the_board).
@@ -1378,7 +1406,7 @@ def close_stale_postings(all_jobs):
         scope = _board_scope(posting_url)
         if scope not in covered_boards:
             continue  # not a board we fetch; can't tell if it's stale
-        if scope and scope[0].endswith(FEED_HOSTS + ("linkedin.com",)):
+        if not closer_judges(scope):
             # Feed boards (We Work Remotely, Himalayas, Working Nomads,
             # remote.co) only list recent postings, so dropping out of the
             # feed says nothing about whether the job is still open. Last
@@ -3306,12 +3334,8 @@ def _run(quick=False):
     if not run_stats.DRY_RUN:
         # Post-run invariants: the rules every run must leave true. Emails
         # The user only on a failure. Never breaks the run.
-        try:
-            import invariants
-            with STATS.stage("invariants"):
-                invariants.run_after_agent(today, all_jobs=all_jobs)
-        except Exception as e:   # noqa: BLE001
-            logger.warning(f"invariants check failed to run: {e}")
+        with STATS.stage("invariants"):
+            run_post_invariants(today, all_jobs)
         # Daily backup of the tracker, contacts, evidence bank, and settings
         # (data/backups, 14 days kept). Never breaks the run.
         try:
