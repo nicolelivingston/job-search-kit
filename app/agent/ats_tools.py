@@ -240,8 +240,8 @@ def followed_companies():
     for b in load_found_boards()["boards"]:
         key = (b.get("platform"), json.dumps(b.get("slug"), sort_keys=True).lower())
         name = (b.get("name") or "").strip().lower()
-        if (b.get("status", "on") != "on" or b.get("platform") not in FETCHERS or b.get("platform") == "workday"
-                or key in boards or name in names):   # Workday is opt-in per company, never followed on its own
+        if (b.get("status", "on") != "on" or b.get("platform") not in FETCHERS or b.get("platform") in OPT_IN_PLATFORMS
+                or key in boards or name in names):   # an opt-in board (Workday, Rippling) is never followed on its own
             continue
         boards.add(key)
         names.add(name)
@@ -262,6 +262,11 @@ STATIC_PATTERNS = {
     "recruitee": r"([a-zA-Z0-9\-]+)\.recruitee\.com",
     # the company's board path; "/j/<code>" (a short job link) and "/api/" name no company
     "workable": r"apply\.workable\.com/(?!(?:j|api)(?:/|$))([a-zA-Z0-9\-]+)",
+    # the company's board path, after an optional language part ("/de-DE/"): the
+    # name must be followed by "/jobs" or end the address, so "/api/..." and a
+    # link to a script or an image name no company
+    "rippling": (r"ats\.rippling\.com/(?:[a-z]{2}-[A-Z]{2}/)?(?!(?:api|jobs)(?:[/?#\"'\s<]|$))([a-zA-Z0-9\-]+)"
+                 r"(?=/jobs(?:[/?#\"'\s<]|$)|/?(?:[?#\"'\s<]|$))"),
 }
 
 # Hints that a JS-rendered page pulls from a given ATS even when the board URL
@@ -781,6 +786,108 @@ def fetch_workable(slug):
     return jobs
 
 
+def _rippling_location(loc):
+    """One Rippling location in one line: its name (or its city, state, and
+    country), with remote or hybrid said in words."""
+    loc = loc if isinstance(loc, dict) else {}
+    name = loc.get("name")
+    if not isinstance(name, str) or not name.strip():
+        name = ", ".join(x.strip() for x in (loc.get("city"), loc.get("state"), loc.get("country"))
+                         if isinstance(x, str) and x.strip())
+    name = name.strip()
+    kind = str(loc.get("workplaceType") or "").upper()
+    if kind == "REMOTE" and "remote" not in name.lower():
+        name = f"Remote, {name}" if name else "Remote"
+    elif kind == "HYBRID" and "hybrid" not in name.lower():
+        name = f"{name} (Hybrid)".strip()
+    return name
+
+
+RIPPLING_PAGE_SIZE = 50
+RIPPLING_MAX_PAGES = 40   # 2,000 listings: far past any board the kit expects, so a feed that never ends still does
+
+
+def fetch_rippling(slug):
+    """The feed a Rippling job board page loads in a browser. It is not
+    publicly documented, so a Rippling board is read only when the user turned
+    it on for that company (OPT_IN_PLATFORMS below; SOURCES.md):
+    GET https://ats.rippling.com/api/v2/board/{slug}/jobs?page=N&pageSize=50
+    -> {"items": [...], "page", "pageSize", "totalItems", "totalPages"}. A job
+    with several locations is listed once per location under the same id, so
+    its locations are merged into one posting. Postings whose title is on the
+    user's list then get one more call (/jobs/{id}) for the posting text,
+    where the pay range sits, and the day it was created. An answer in any
+    other shape raises, so the board shows as failed and never as a quiet 0.
+    A job's own page is https://ats.rippling.com/{slug}/jobs/{id}, the
+    company's board path, so each company is its own board."""
+    api = f"https://ats.rippling.com/api/v2/board/{slug}/jobs"
+    by_id, listed, page, pages = {}, 0, 0, 1
+    while page < pages and page < RIPPLING_MAX_PAGES:
+        resp = request_with_retry(requests.get, f"{api}?page={page}&pageSize={RIPPLING_PAGE_SIZE}", headers=HEADERS,
+                                  timeout=FETCH_TIMEOUT, attempts=FETCH_ATTEMPTS)
+        resp.raise_for_status()
+        data = resp.json()
+        if not isinstance(data, dict) or not isinstance(data.get("items"), list):
+            raise ValueError(f"Rippling {slug}: unexpected answer {str(data)[:80]}")
+        for job in data["items"]:
+            listed += 1
+            jid = (job.get("id") or job.get("uuid")) if isinstance(job, dict) else None
+            if not jid:
+                continue
+            jid = str(jid)
+            places = job.get("locations") if isinstance(job.get("locations"), list) else []
+            where = [w for w in (_rippling_location(x) for x in places) if w]
+            if jid in by_id:
+                by_id[jid]["_where"] += [w for w in where if w not in by_id[jid]["_where"]]
+                continue
+            # The feed's own link is kept only when it sits on this company's
+            # board path; anything else is written as that path.
+            link = job.get("url") if isinstance(job.get("url"), str) else ""
+            path = urlparse(link).path.strip("/").split("/") if _host(link) == "ats.rippling.com" else []
+            if not path or path[0].lower() != str(slug).lower():
+                link = f"https://ats.rippling.com/{slug}/jobs/{jid}"
+            by_id[jid] = {
+                "source": f"Rippling:{slug}",
+                "id": f"rippling-{slug}-{jid}",
+                "title": job.get("name") if isinstance(job.get("name"), str) else "",
+                "company": slug,
+                "url": link,
+                "_where": list(dict.fromkeys(where)),
+                "_jid": jid,
+                "published": "",
+                "salary_text": "",
+                "description": "",
+            }
+        try:
+            pages = int(data["totalPages"])
+        except (KeyError, TypeError, ValueError):
+            # no page count in the answer: read on while the pages come back full
+            pages = page + 2 if len(data["items"]) >= RIPPLING_PAGE_SIZE else page + 1
+        page += 1
+    if listed and not by_id:
+        # jobs were listed and none could be read: a failed board, never a quiet 0
+        raise ValueError(f"Rippling {slug}: {listed} jobs in an unexpected shape")
+    jobs = []
+    for j in by_id.values():
+        j["location"] = "; ".join(j.pop("_where"))
+        jobs.append(j)
+
+    def detail(job):
+        r = request_with_retry(requests.get, f"{api}/{job['_jid']}", headers=HEADERS,
+                               timeout=FETCH_TIMEOUT, attempts=FETCH_ATTEMPTS)
+        r.raise_for_status()
+        info = r.json()
+        info = info if isinstance(info, dict) else {}
+        text = info.get("description")
+        parts = list(text.values()) if isinstance(text, dict) else [text]
+        return {"description": "\n".join(t for t in (_strip_html(x) for x in parts if isinstance(x, str)) if t),
+                "published": str(info.get("createdOn") or info.get("createdAt") or "")[:10]}
+    _fetch_details(jobs, detail, f"Rippling:{slug}")
+    for j in jobs:
+        j.pop("_jid", None)
+    return jobs
+
+
 FETCHERS = {
     "greenhouse": fetch_greenhouse,
     "lever": fetch_lever,
@@ -788,6 +895,7 @@ FETCHERS = {
     "workday": lambda params: fetch_workday(**params) if params else [],
     "smartrecruiters": fetch_smartrecruiters,
     "workable": fetch_workable,
+    "rippling": fetch_rippling,
 }
 
 # Boards read by scraping a careers page rather than asking a board's feed.
@@ -797,14 +905,37 @@ FETCHERS = {
 SCRAPER_PLATFORMS = frozenset()
 
 
-# Workday is opt-in per company (decided Nov 1, 2026): Workday's own site terms
-# restrict automated tools, and whether they reach the career sites companies
-# host on myworkdayjobs.com is unclear (SOURCES.md). A Workday board is read
-# only when its CONFIRMED_COMPANIES entry has "workday_ok": true, which the
-# user sets in the setup wizard after reading a plain note.
+# Boards read only when the user turns one on, a company at a time (SOURCES.md).
+# The platform's own terms restrict automated tools, and whether they reach
+# the job boards companies host there is unclear: Workday (decided Nov 1,
+# 2026, career sites on myworkdayjobs.com) and Rippling (decided Dec 6, 2026,
+# boards on ats.rippling.com). Such a board is read only when its
+# CONFIRMED_COMPANIES entry has "<platform>_ok": true ("workday_ok",
+# "rippling_ok"), which the user sets in the setup wizard after reading a
+# plain note. Until then the kit neither reads it daily nor uses it to look
+# up leads, and the company is one to check by hand.
+OPT_IN_PLATFORMS = ("workday", "rippling")
+
+
+def opt_in_key(platform):
+    """The name of the switch on a company's entry: "workday_ok", "rippling_ok"."""
+    return f"{platform}_ok"
+
+
+def board_on(entry):
+    """True when the daily check may read this company's board: any platform
+    that needs no switch, or an opt-in one the user turned on."""
+    platform = entry.get("platform")
+    return platform not in OPT_IN_PLATFORMS or entry.get(opt_in_key(platform)) is True
+
+
+def opt_in_allowed(platform, slug):
+    """True when the user turned this opt-in board on for the company."""
+    return any(c.get("platform") == platform and c.get("slug") == slug and board_on(c) for c in CONFIRMED_COMPANIES)
+
+
 def workday_allowed(slug):
-    return any(c.get("platform") == "workday" and c.get("slug") == slug and c.get("workday_ok") is True
-               for c in CONFIRMED_COMPANIES)
+    return opt_in_allowed("workday", slug)
 
 
 def _slug_display(slug):
@@ -862,16 +993,17 @@ def fetch_all_confirmed():
     order. Failed and abandoned boards are warned about and skipped; the
     slowest boards are named."""
     def _on(c):
-        # The kit reads a Workday board only when its entry has workday_ok (see SOURCES.md),
+        # The kit reads a Workday or Rippling board only when the user turned it on (see SOURCES.md),
         # and never a kind of board it has no reader for (it would fail on every run).
-        return c.get("platform") in FETCHERS and not (c.get("platform") == "workday" and c.get("workday_ok") is not True)
+        return c.get("platform") in FETCHERS and board_on(c)
     companies = followed_companies()
     for company in companies:
         if company.get("platform") not in FETCHERS:
             print(f"  {company['name']}: skipped (the kit has no reader for a {company.get('platform')} board; "
                   "check its careers page by hand)", file=sys.stderr)
         elif not _on(company):
-            print(f"  {company['name']}: skipped (Workday board is off; turn it on in Setup if you want it read)", file=sys.stderr)
+            print(f"  {company['name']}: skipped ({str(company.get('platform')).title()} board is off; "
+                  "turn it on in Setup if you want it read)", file=sys.stderr)
     results = run_concurrently([(c["name"], (lambda c=c: _fetch_company(c))) for c in companies if _on(c)],
                                label="board", total=max(FETCH_SOURCE_BUDGET, FETCH_STAGE_BUDGET - FETCH_STAGE_SLACK))
     all_jobs, failed, slow = [], [], []

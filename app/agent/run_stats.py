@@ -72,7 +72,7 @@ class _Stats:
                 return "notion:page_patch" if method == "patch" else "notion:page_read"
             return "notion:other"
         host = url.split("/")[2] if "://" in url else url
-        if any(h in host for h in ("greenhouse", "lever.co", "ashbyhq", "myworkdayjobs", "workable")):
+        if any(h in host for h in ("greenhouse", "lever.co", "ashbyhq", "myworkdayjobs", "workable", "rippling")):
             return "board"
         if any(h in host for h in ("remotive", "remoteok", "weworkremotely", "himalayas", "workingnomads")):
             return "feed"

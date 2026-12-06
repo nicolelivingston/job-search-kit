@@ -1275,7 +1275,7 @@ def _board_scope(url):
         return None
     segs = [seg for seg in parts.path.split("/") if seg]
     board_hosts = ("greenhouse.io", "lever.co", "ashbyhq.com", "myworkdayjobs.com", "smartrecruiters.com",
-                   "workable.com")
+                   "workable.com", "rippling.com")
     if host.endswith(board_hosts) and segs:
         return (host, segs[0])
     return (host, "")

@@ -569,16 +569,25 @@ def board_link(platform, slug):
         return f"https://jobs.smartrecruiters.com/{slug}"
     if platform == "workable":
         return f"https://apply.workable.com/{slug}/"
+    if platform == "rippling":
+        return f"https://ats.rippling.com/{slug}/jobs"
     if platform == "workday" and isinstance(slug, dict):
         return f"https://{slug.get('tenant')}.{slug.get('instance')}.myworkdayjobs.com/{slug.get('board')}"
     return ""
 
 
 PLATFORM_LABEL = {"greenhouse": "Greenhouse", "lever": "Lever", "ashby": "Ashby", "workday": "Workday",
-                  "smartrecruiters": "SmartRecruiters", "workable": "Workable"}
+                  "smartrecruiters": "SmartRecruiters", "workable": "Workable", "rippling": "Rippling"}
 # Boards the kit reads only when the user adds the company by its board or
 # careers link; it never looks these up from a name or follows them on its own.
-LINK_ONLY_PLATFORMS = ("workable",)
+LINK_ONLY_PLATFORMS = ("workable", "rippling")
+
+
+def _opt_in_platforms():
+    """Boards that stay off until the user turns one on for a company
+    (ats_tools.OPT_IN_PLATFORMS: Workday and Rippling; SOURCES.md)."""
+    import ats_tools
+    return ats_tools.OPT_IN_PLATFORMS
 
 
 def _companies_settings():
@@ -630,11 +639,14 @@ def _board_for(name, boards, custom, found=()):
     key = (name or "").strip().lower()
     for i, b in enumerate(boards):
         if (b.get("name") or "").strip().lower() == key:
-            wd = b.get("platform") == "workday"
-            return {"label": PLATFORM_LABEL.get(b.get("platform"), str(b.get("platform", "")).title()), "platform": b.get("platform"),
-                    "url": safe_url(board_link(b.get("platform"), b.get("slug"))), "index": i,
-                    "note": ("Read daily" if b.get("workday_ok") is True else "Not read daily (your choice)") if wd else "Read daily",
-                    "workday_ok": b.get("workday_ok") is True}
+            platform = b.get("platform")
+            opt_in = platform in _opt_in_platforms()         # off until the user turns it on
+            on = b.get(f"{platform}_ok") is True if opt_in else True
+            return {"label": PLATFORM_LABEL.get(platform, str(b.get("platform", "")).title()), "platform": platform,
+                    "url": safe_url(board_link(platform, b.get("slug"))), "index": i,
+                    "note": "Read daily" if on else "Not read daily (your choice)",
+                    "opt_in": opt_in, "on": on,
+                    "workday_ok": platform == "workday" and on}   # the same switch under its first name
     for b in found:
         if _co_key(b.get("name")) == _co_key(name):
             on = b.get("status", "on") == "on"
@@ -787,8 +799,10 @@ def company_add(body, detect=None):
     a = setup_model.read_answers(settings_dir())
     if found.get("board"):
         a["fields"]["boards"].append({**found["board"], "name": name})
-        msg = ("Added. Found a Workday board; it stays off until you turn it on in the company's details."
-               if found["board"]["platform"] == "workday" else f"Added. The daily check will read its {found['board']['platform'].title()} board.")
+        platform = found["board"]["platform"]
+        label = PLATFORM_LABEL.get(platform, str(platform).title())
+        msg = (f"Added. Found a {label} board; it stays off until you turn it on in the company's details."
+               if platform in _opt_in_platforms() else f"Added. The daily check will read its {label} board.")
     else:
         a["fields"]["custom_sites"].append({**found.get("custom", {"careers_url": url}), "name": name})
         msg = (f"Added. Its jobs are on a {found['unread'].title()} board, a kind the kit doesn't read yet, "
@@ -799,17 +813,22 @@ def company_add(body, detect=None):
     return {**res, "message": msg}
 
 
-def company_workday(body):
-    """Turn reading a company's Workday board on or off (off by default; SOURCES.md)."""
+def company_board_switch(body):
+    """Turn reading a company's Workday or Rippling board on or off (off by default; SOURCES.md)."""
     a = setup_model.read_answers(settings_dir())
-    b = next((b for b in a["fields"]["boards"] if b.get("platform") == "workday"
+    b = next((b for b in a["fields"]["boards"] if b.get("platform") in _opt_in_platforms()
               and (b.get("name") or "").strip().lower() == (body.get("name") or "").strip().lower()), None)
     if not b:
-        return {"ok": False, "error": "no Workday board for that company"}
-    b["workday_ok"] = body.get("ok") is True
+        return {"ok": False, "error": "no Workday or Rippling board for that company"}
+    b[f"{b['platform']}_ok"] = body.get("ok") is True
     setup_model.write_answers(settings_dir(), a)
     kit_settings._cache.clear()
     return {"ok": True}
+
+
+def company_workday(body):
+    """The same switch under its first name."""
+    return company_board_switch(body)
 
 
 def company_follow_set(body):
@@ -1147,8 +1166,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, company_save(b))
             if path == "/api/companies/add":
                 return self._send(200, company_add(b))
-            if path == "/api/companies/workday":
-                return self._send(200, company_workday(b))
+            if path in ("/api/companies/board-switch", "/api/companies/workday"):   # the second is the switch's first name
+                return self._send(200, company_board_switch(b))
             if path == "/api/companies/follow":
                 return self._send(200, company_follow_set(b))
             if path == "/api/companies/watch":

@@ -8,6 +8,7 @@ Plain-words notes for each release, newest first. A kit that's already installed
 **New**
 - **Workable boards.** A company whose jobs are on Workable can be followed like the others. Add it in setup or on the Companies page with its careers page or board link, and the daily check reads its board every day.
 - **Pay from Ashby and Lever boards.** When a company posts a salary range in its board's own pay field, the kit reads it, so those postings stop showing pay as "Not posted". A row already in your tracker gets its pay on the next full run and is scored again in that run.
+- **Rippling boards, when you turn one on.** A company whose jobs are on Rippling can be followed too. Add it in setup or on the Companies page with its careers page or board link. Like a Workday board, it stays off until you tick the box under it, because Rippling's terms limit automated tools and it's unclear whether that covers the job boards companies host there. Until you do, it's a company to check by hand.
 
 **Changed**
 - **Stretch rows follow where you said you'd work.** If you turned on stretch rows (`fit_scoring.STRETCH`) and you accept hybrid or onsite work, those postings now count without a second switch. For a remote-only search nothing changes, and if you set `remote_only` yourself, it stays as you set it.

@@ -232,6 +232,21 @@ class Wizard(unittest.TestCase):
         self.assertTrue(self.call("/api/companies/workday", {"name": "Woodgrove (example)", "ok": True})[1]["ok"])
         boards = json.loads((self.settings / "companies.json").read_text())["ats_tools"]["CONFIRMED_COMPANIES"]
         self.assertTrue(next(b for b in boards if b["name"] == "Woodgrove (example)")["workday_ok"])
+        # a Rippling board has the same kind of switch, asked for under the switch's own name
+        co = json.loads((self.settings / "companies.json").read_text())
+        co["ats_tools"]["CONFIRMED_COMPANIES"].append({"name": "Harborline (example)", "platform": "rippling",
+                                                       "slug": "harborline"})
+        (self.settings / "companies.json").write_text(json.dumps(co))
+        _, c = self.call("/api/companies")
+        rp = next(x for x in c["rows"] if x["name"] == "Harborline (example)")
+        self.assertEqual((rp["board"]["label"], rp["board"]["opt_in"], rp["board"]["on"], rp["board"]["note"]),
+                         ("Rippling", True, False, "Not read daily (your choice)"))
+        self.assertTrue(self.call("/api/companies/board-switch", {"name": "Harborline (example)", "ok": True})[1]["ok"])
+        boards = json.loads((self.settings / "companies.json").read_text())["ats_tools"]["CONFIRMED_COMPANIES"]
+        self.assertIs(next(b for b in boards if b["name"] == "Harborline (example)")["rippling_ok"], True)
+        self.assertNotIn("workday_ok", next(b for b in boards if b["name"] == "Harborline (example)"))
+        _, c = self.call("/api/companies")
+        self.assertTrue(next(x for x in c["rows"] if x["name"] == "Harborline (example)")["board"]["on"])
 
     def test_4d_theme_colors_and_suggest(self):
         _, st = self.call("/api/status")

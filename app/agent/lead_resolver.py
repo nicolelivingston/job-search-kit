@@ -297,11 +297,10 @@ def fetch_board(platform, slug):
     key = (platform, json.dumps(slug, sort_keys=True) if isinstance(slug, dict) else slug)
     if key in _RUN_CACHE:
         return _RUN_CACHE[key]
-    if platform == "workday":
-        from ats_tools import workday_allowed
-        if not workday_allowed(slug):   # opt-in per company only (SOURCES.md)
-            _RUN_CACHE[key] = []
-            return []
+    import ats_tools
+    if platform in ats_tools.OPT_IN_PLATFORMS and not ats_tools.opt_in_allowed(platform, slug):
+        _RUN_CACHE[key] = []   # opt-in per company only (SOURCES.md)
+        return []
     try:
         jobs = FETCHERS[platform](slug) or []
     except Exception:
