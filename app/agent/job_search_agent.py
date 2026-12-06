@@ -108,6 +108,44 @@ US_LOCATION_KEYWORDS = _S("agent.US_LOCATION_KEYWORDS")
 # "Remote" alone isn't enough if it's paired with a non-US region restriction
 # (e.g. "Remote-EMEA", "Remote-Iberia") -- that's still a country restriction.
 NON_US_REGION_KEYWORDS = _S("agent.NON_US_REGION_KEYWORDS")
+# "Remote" with a named place the user doesn't work from is that place's
+# posting ("Brazil - Remote", "Remote (Poland)"). PLACE_KEYWORDS is the list of
+# places the kit knows by name. It names the United States along with
+# everywhere else, so nothing here assumes where the user lives: a place
+# counts against a posting only when the location names none of the user's
+# own places (US_LOCATION_KEYWORDS above, whatever country those are set to).
+# Names that are also everyday town names elsewhere (Georgia, Jordan, Lebanon,
+# Panama, Malta, Jersey, Vancouver, Dublin) are left off on purpose: turning
+# away a job the user could take is worse than letting one copy from
+# elsewhere through.
+PLACE_KEYWORDS = _S("agent.PLACE_KEYWORDS", default=[
+    # the Americas ("Canada" has its own rule in the check below)
+    "united states", "usa", "us", "mexico", "brazil", "brasil", "argentina", "colombia", "chile", "peru",
+    "uruguay", "costa rica", "ecuador", "venezuela", "bolivia", "paraguay", "guatemala", "el salvador",
+    "honduras", "nicaragua", "dominican republic", "ontario", "quebec", "québec", "british columbia",
+    "alberta", "manitoba", "saskatchewan", "nova scotia", "toronto", "montreal", "montréal", "ottawa",
+    "calgary",
+    # Europe
+    "united kingdom", "uk", "england", "scotland", "wales", "northern ireland", "great britain", "ireland",
+    "france", "germany", "spain", "portugal", "italy", "netherlands", "belgium", "luxembourg", "switzerland",
+    "austria", "denmark", "norway", "sweden", "finland", "iceland", "poland", "ukraine", "czech republic",
+    "czechia", "hungary", "romania", "bulgaria", "serbia", "croatia", "slovakia", "slovenia", "estonia",
+    "latvia", "lithuania", "greece", "cyprus",
+    # the Middle East and Africa
+    "israel", "turkey", "türkiye", "united arab emirates", "uae", "saudi arabia", "egypt", "nigeria",
+    "kenya", "ghana", "south africa", "morocco",
+    # Asia and the Pacific
+    "india", "japan", "china", "south korea", "korea", "taiwan", "hong kong", "singapore", "vietnam",
+    "thailand", "malaysia", "indonesia", "philippines", "pakistan", "bangladesh", "sri lanka", "australia",
+    "new zealand",
+    # regions
+    "european union", "eu", "nordics", "dach", "benelux", "mena", "africa", "middle east", "latin america",
+    "south america", "central america",
+])
+# Phrases that hold one of those names and mean somewhere else ("New Mexico",
+# "Ontario, CA"). They are set aside before a place is looked for.
+PLACE_NAMESAKES = _S("agent.PLACE_NAMESAKES",
+                     default=["new mexico", "new england", "ontario, ca", "ontario, california"])
 
 # Reject if the title or description prominently features these -- signals
 # the role is really a different kind of role wearing a title on the list.
@@ -233,24 +271,63 @@ REMOTE_PATTERN = _phrase_pattern("remote")
 CANADA_PATTERN = _phrase_pattern("canada")
 
 
+def _dotted_pattern(keywords):
+    """A pattern for the dotted spellings of the two- and three-letter
+    abbreviations among keywords ("us" also reads "U.S." and "U.S"; "usa"
+    reads "U.S.A."), or None when there are none."""
+    alts = sorted({r"\.\s?".join(re.escape(ch) for ch in kw) + r"\.?" for kw in keywords
+                   if 2 <= len(kw) <= 3 and kw.isalpha()}, key=lambda a: (-len(a), a))
+    if not alts:
+        return None
+    # not part of a longer dotted run of letters ("p.u.s.h")
+    return re.compile(r"(?<![a-z])(?<![a-z]\.)(?:" + "|".join(alts) + r")(?![a-z])(?!\.[a-z])", re.I)
+
+
+def _namesake_pattern(phrases):
+    """One pattern for PLACE_NAMESAKES, or None for an empty list. Spaces match
+    any run of spaces, and a comma needs no space after it."""
+    alts = [re.escape(p.strip()).replace(r"\ ", r"\s+").replace(r",\s+", r",\s*")
+            for p in phrases if p and p.strip()]
+    return re.compile(r"\b(?:" + "|".join(alts) + r")\b", re.I) if alts else None
+
+
+PLACE_PATTERNS = [(kw, _phrase_pattern(kw)) for kw in PLACE_KEYWORDS]
+PLACE_NAMESAKE_PATTERN = _namesake_pattern(PLACE_NAMESAKES)
+HOME_DOTTED_PATTERN = _dotted_pattern(US_LOCATION_KEYWORDS)   # "U.S.", "U.S", "U.S.A." for "us" and "usa"
+PLACE_DOTTED_PATTERN = _dotted_pattern(PLACE_KEYWORDS)
+LOCATION_SPLIT_PATTERN = re.compile(r"\s*(?:;|\||\bor\b)\s*", re.I)   # "A; B", "A | B", "A or B"
+
+
 def matches_title(title):
     return any(p.search(title) for p in TITLE_PATTERNS)
 
 
-def location_rejection_reason(location):
-    """None if the location is acceptable, else a string reason. Accepts
-    US/Americas mentions, or "remote" with no other country attached;
-    rejects named non-US countries/cities, Canada-only postings, and named
-    US cities/offices that don't say "remote"."""
-    loc = (location or "").strip()
-    if not loc:
-        return "no location listed"
+def _names_home(loc):
+    """True when the location names one of the user's own places
+    (US_LOCATION_KEYWORDS), in words or as a dotted abbreviation ("U.S.")."""
+    return (any(p.search(loc) for p in US_LOCATION_PATTERNS)
+            or bool(HOME_DOTTED_PATTERN and HOME_DOTTED_PATTERN.search(loc)))
 
+
+def _other_place(loc):
+    """The first place in PLACE_KEYWORDS the location names, or None.
+    Namesakes are set aside first. Used only for a location that names none
+    of the user's own places, so whatever it finds is somewhere else."""
+    scrubbed = PLACE_NAMESAKE_PATTERN.sub(" ", loc) if PLACE_NAMESAKE_PATTERN else loc
+    for kw, pattern in PLACE_PATTERNS:
+        if pattern.search(scrubbed):
+            return kw
+    m = PLACE_DOTTED_PATTERN.search(scrubbed) if PLACE_DOTTED_PATTERN else None
+    return m.group(0) if m else None
+
+
+def _one_location_rejection_reason(loc):
+    """The check for one location string as a whole (see location_rejection_reason)."""
     for kw, pattern in LOCATION_REJECT_PATTERNS:
         if pattern.search(loc):
             return f"excluded location {loc!r} (matched {kw!r})"
 
-    has_us = any(p.search(loc) for p in US_LOCATION_PATTERNS)
+    has_us = _names_home(loc)
     has_canada = bool(CANADA_PATTERN.search(loc))
     has_remote = bool(REMOTE_PATTERN.search(loc))
     non_us_region = next((kw for kw, pattern in NON_US_REGION_PATTERNS if pattern.search(loc)), None)
@@ -262,12 +339,39 @@ def location_rejection_reason(location):
     if has_remote and non_us_region:
         return f"remote but restricted to non-US region {loc!r} (matched {non_us_region!r})"
     if has_remote:
+        # "Remote" with a named place the user doesn't work from ("Brazil -
+        # Remote", "Remote (Poland)") is that place's posting.
+        place = _other_place(loc)
+        if place:
+            return f"remote, but for a place you don't work from {loc!r} (matched {place!r})"
         return None
     if _WORK_MODE != "remote" and _COMMUTE and any(c in loc.lower() for c in _COMMUTE):
         return None   # hybrid or onsite inside the user's commute area
     if _WORK_MODE != "remote" and _COMMUTE:
         return f"location {loc!r} is outside your commute area"
     return f"location {loc!r} has no US/Remote indicator"
+
+
+def location_rejection_reason(location):
+    """None if the location is acceptable, else a string reason. Accepts a
+    location that names one of the user's own places (US/Americas by
+    default), or "remote" with no other place attached; rejects places on the
+    user's excluded list, Canada-only postings, "remote" with a region or a
+    named place the user doesn't work from, and named cities or offices that
+    don't say "remote". A location that lists several places ("Remote, United
+    Kingdom; Remote, United States", "Remote - US or UK") is acceptable when
+    one of them names one of the user's own places and passes by itself."""
+    loc = (location or "").strip()
+    if not loc:
+        return "no location listed"
+    reason = _one_location_rejection_reason(loc)
+    if reason is None:
+        return None
+    parts = [part.strip() for part in LOCATION_SPLIT_PATTERN.split(loc) if part.strip()]
+    if len(parts) > 1 and any(_names_home(part) and _one_location_rejection_reason(part) is None
+                              for part in parts):
+        return None
+    return reason
 
 
 def role_type_rejection_reason(title):
@@ -385,8 +489,9 @@ def _salary_amount_value(match):
 
 def extract_salary_min(salary_text, description=""):
     """Best-effort parse of the low end of a salary range. Uses salary_text
-    when present; otherwise falls back to the free-text description, since
-    the Greenhouse/Lever/Ashby fetchers don't populate salary_text at all.
+    when present; otherwise falls back to the free-text description. Most
+    board readers leave salary_text empty; the Ashby and Lever readers fill
+    it from the board's own pay fields.
     Only considers amounts within SALARY_PLAUSIBLE_MIN/MAX, and prefers ones
     that appear near a salary-ish context word when the text has more than
     one dollar figure in range (e.g. a JD that also mentions funding raised).
@@ -665,6 +770,24 @@ _RUN_HOLDS_LOCK = False
 _LOCK_LOST_SAID = False
 
 
+def run_post_invariants(today, all_jobs):
+    """Run the post-run invariants. Skipped when this run lost its lock: it
+    slept, a newer run took over and wrote rows its own fetch never saw, so
+    its check would report the newer run's rows as failures. Never raises.
+    True when the check ran."""
+    if _lock_lost():
+        logger.warning("invariants skipped: this run lost its lock, so its fetch is older than rows "
+                       "the newer run wrote")
+        return False
+    try:
+        import invariants
+        invariants.run_after_agent(today, all_jobs=all_jobs)
+        return True
+    except Exception as e:   # noqa: BLE001
+        logger.warning(f"invariants check failed to run: {e}")
+        return False
+
+
 def _lock_lost():
     """True when this process is mid-run and the run lock is no longer its
     own. Checked before every tracker write and between stages."""
@@ -813,7 +936,12 @@ def snapshot_is_stale(stored, fresh):
     never saw the requirements (one posting scored work 0/30 on a
     1,732-character intro, Oct 21, 2026). Replace when the stored text is
     escaped or raw HTML, or when it has no qualifications-style heading and
-    the fresh capture is meaningfully longer."""
+    the fresh capture is meaningfully longer.
+
+    Also when the fresh capture is at least twice as long. A reader that
+    kept only a posting's opening left intro-only snapshots, and an opening
+    often has a heading of its own ("The Role", "About the role"), so the
+    rule above never replaced them."""
     if not fresh:
         return False
     if not stored:
@@ -822,10 +950,18 @@ def snapshot_is_stale(stored, fresh):
         return True
     if not SNAP_MARKERS.search(stored) and len(fresh) > len(stored) * 1.2:
         return True
+    if len(fresh) >= len(stored) * 2:
+        return True
     return False
 
 
 SNAPSHOT_REFRESHED_TAG = "SNAPSHOT REFRESHED"
+# A row whose pay was just filled in from the board is scored again in the
+# same run. Its fit label was reached with no pay (which can cap or hide a
+# row), and rescore_tracker only picks up rows whose breakdown lacks the
+# scorer's version, so the breakdown is replaced by this mark, the same way a
+# replaced snapshot forces a rescore.
+PAY_ADDED_TAG = "PAY ADDED"
 
 
 def snapshot_rich_text(snapshot):
@@ -1138,10 +1274,20 @@ def _board_scope(url):
     if not host:
         return None
     segs = [seg for seg in parts.path.split("/") if seg]
-    board_hosts = ("greenhouse.io", "lever.co", "ashbyhq.com", "myworkdayjobs.com", "smartrecruiters.com")
+    board_hosts = ("greenhouse.io", "lever.co", "ashbyhq.com", "myworkdayjobs.com", "smartrecruiters.com",
+                   "workable.com")
     if host.endswith(board_hosts) and segs:
         return (host, segs[0])
     return (host, "")
+
+
+def closer_judges(scope):
+    """True when the stale closer judges postings from this board scope. Job
+    sites read by feed and LinkedIn only list recent postings, so a posting
+    missing from them says nothing about the job; those rows are left alone.
+    invariants.py uses the same rule for its not-verified check, so the two
+    can't disagree about which rows should have closed."""
+    return bool(scope) and not scope[0].endswith(FEED_HOSTS + ("linkedin.com",))
 
 
 # What a board says when asked about one posting (ask_the_board).
@@ -1260,7 +1406,7 @@ def close_stale_postings(all_jobs):
         scope = _board_scope(posting_url)
         if scope not in covered_boards:
             continue  # not a board we fetch; can't tell if it's stale
-        if scope and scope[0].endswith(FEED_HOSTS + ("linkedin.com",)):
+        if not closer_judges(scope):
             # Feed boards (We Work Remotely, Himalayas, Working Nomads,
             # remote.co) only list recent postings, so dropping out of the
             # feed says nothing about whether the job is still open. Last
@@ -2186,6 +2332,9 @@ def refresh_open_rows(all_jobs, history, today):
                 if s:
                     props["Base Salary"] = {"number": s}
                     props["Pay Basis"] = {"select": {"name": "Base"}}
+                    # Scored again this run, on the pay it now has (PAY_ADDED_TAG).
+                    props.setdefault("Score Breakdown", {"rich_text": [{"text": {"content":
+                        PAY_ADDED_TAG + " " + today_iso + "; rescore pending."}}]})
         if not _date(p, "Posted Date"):
             if job:
                 props.update(posted_date_properties(job, history, today))
@@ -3185,12 +3334,8 @@ def _run(quick=False):
     if not run_stats.DRY_RUN:
         # Post-run invariants: the rules every run must leave true. Emails
         # The user only on a failure. Never breaks the run.
-        try:
-            import invariants
-            with STATS.stage("invariants"):
-                invariants.run_after_agent(today, all_jobs=all_jobs)
-        except Exception as e:   # noqa: BLE001
-            logger.warning(f"invariants check failed to run: {e}")
+        with STATS.stage("invariants"):
+            run_post_invariants(today, all_jobs)
         # Daily backup of the tracker, contacts, evidence bank, and settings
         # (data/backups, 14 days kept). Never breaks the run.
         try:

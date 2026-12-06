@@ -567,13 +567,18 @@ def board_link(platform, slug):
         return f"https://jobs.ashbyhq.com/{slug}"
     if platform == "smartrecruiters":
         return f"https://jobs.smartrecruiters.com/{slug}"
+    if platform == "workable":
+        return f"https://apply.workable.com/{slug}/"
     if platform == "workday" and isinstance(slug, dict):
         return f"https://{slug.get('tenant')}.{slug.get('instance')}.myworkdayjobs.com/{slug.get('board')}"
     return ""
 
 
 PLATFORM_LABEL = {"greenhouse": "Greenhouse", "lever": "Lever", "ashby": "Ashby", "workday": "Workday",
-                  "smartrecruiters": "SmartRecruiters"}
+                  "smartrecruiters": "SmartRecruiters", "workable": "Workable"}
+# Boards the kit reads only when the user adds the company by its board or
+# careers link; it never looks these up from a name or follows them on its own.
+LINK_ONLY_PLATFORMS = ("workable",)
 
 
 def _companies_settings():
@@ -786,7 +791,9 @@ def company_add(body, detect=None):
                if found["board"]["platform"] == "workday" else f"Added. The daily check will read its {found['board']['platform'].title()} board.")
     else:
         a["fields"]["custom_sites"].append({**found.get("custom", {"careers_url": url}), "name": name})
-        msg = "Added. No standard job board found, so check its careers page by hand."
+        msg = (f"Added. Its jobs are on a {found['unread'].title()} board, a kind the kit doesn't read yet, "
+               "so check its careers page by hand." if found.get("unread")
+               else "Added. No standard job board found, so check its careers page by hand.")
     setup_model.write_answers(settings_dir(), a)
     kit_settings._cache.clear()
     return {**res, "message": msg}
@@ -951,18 +958,26 @@ def suggest_email(body, opener=None):
 def detect_board(body):
     url = body.get("url", "").strip()
     name = body.get("name", "").strip()
+    import ats_tools
     import lead_resolver
     guessed = []
+    unread = None
     found = lead_resolver.board_from_url(url)
+    if not found:   # a link to a board the kit reads only when the user adds it
+        found = next(((p, m.group(1)) for p in LINK_ONLY_PLATFORMS
+                      for m in [re.search(ats_tools.STATIC_PATTERNS[p], url)] if m), None)
     if not found:
-        import ats_tools
         try:
             d = ats_tools.detect_ats(url, html=safe_fetch(url))
         except Exception as e:
             d = {"error": str(e)}
         m = (d or {}).get("matches") or {}
-        if m:
-            found = next(iter(m.items()))
+        # A kind of board the page links to but the kit has no reader for is
+        # one to check by hand; added as a board, it would fail on every run.
+        readable = {p: s for p, s in m.items() if p in ats_tools.FETCHERS}
+        unread = next((p for p in m if p not in ats_tools.FETCHERS), None)
+        if readable:
+            found = next(iter(readable.items()))
             guessed = [str(t)[:120] for t in (d.get("sample_titles") or []) if t][:3]
     if found:
         platform, slug = found
@@ -970,8 +985,12 @@ def detect_board(body):
         if guessed:   # found by a guessed address: the page shows these so the user can confirm it's the right company
             out["sample"] = guessed
         return out
-    return {"ok": True, "custom": {"name": name or url, "careers_url": url,
-                                   "note": "No standard job board found; check this page by hand or ask Claude to watch it."}}
+    note = "No standard job board found; check this page by hand or ask Claude to watch it."
+    if unread:
+        note = (f"Its jobs are on a {unread.title()} board, a kind the kit doesn't read yet; "
+                "check this page by hand or ask Claude to watch it.")
+    return {"ok": True, "custom": {"name": name or url, "careers_url": url, "note": note},
+            **({"unread": unread} if unread else {})}
 
 
 # ---------------------------------------------------------------- server

@@ -290,7 +290,7 @@ function custom(name) {
     <div class="grp"><h3>Where the kit looks</h3>
     <p class="sub">Every day the kit reads these on its own. You don't need to add them.</p>
     <ul><li><b>Job sites:</b> Remotive, Remote OK, Himalayas, Working Nomads, and We Work Remotely (pick your category below).</li>
-     <li><b>Company job boards:</b> Greenhouse, Lever, Ashby, and SmartRecruiters boards of every company you follow. Workday boards only when you turn one on.</li>
+     <li><b>Company job boards:</b> Greenhouse, Lever, Ashby, SmartRecruiters, and Workable boards of every company you follow. Workday boards only when you turn one on.</li>
      <li><b>Not read:</b> LinkedIn and other sites that don't allow it. When you find a job there, paste its link with Add a posting on the Applications page and it's scored like the rest.</li></ul>
     <label class="check"><input type="checkbox" id="autof" ${f.auto_follow!==false?"checked":""}><span>Follow new companies for me <span class="hint">When a job site turns up a posting that fits you, the kit looks for that company's own job board and reads it every day from then on, so you see its next opening the day it's posted. It only follows a board it can confirm is that company's. Stop following any of them on the Companies page.</span></span></label>
     <label for="feed">We Work Remotely category for your field</label><select id="feed">${["product","customer support","data","design","marketing","programming","management and finance"].map(x=>`<option ${f.feed===x?"selected":""}>${x}</option>`).join("")}</select></div>`; }
@@ -400,7 +400,7 @@ function wirePrefs() {
 function domRow(d={name:"",interest:"medium",keywords:[]}) { return `<div class="dom" data-points="${d.points ?? ""}" data-was="${esc(d.interest)}"><input type="text" class="dn" placeholder="Field" value="${esc(d.name)}">
   <select class="di">${["high","medium","low","no"].map(x=>`<option value="${x}" ${d.interest===x?"selected":""}>${x==="no"?"Not interested":x[0].toUpperCase()+x.slice(1)}</option>`).join("")}</select>
   <input type="text" class="dk" placeholder="Words, separated by commas" value="${esc((d.keywords||[]).join(", "))}"><button type="button" class="rm" aria-label="Remove">Remove</button></div>`; }
-const PLATFORM_LABEL = {greenhouse:"Greenhouse", lever:"Lever", ashby:"Ashby", workday:"Workday", smartrecruiters:"SmartRecruiters"};
+const PLATFORM_LABEL = {greenhouse:"Greenhouse", lever:"Lever", ashby:"Ashby", workday:"Workday", smartrecruiters:"SmartRecruiters", workable:"Workable"};
 const isWatched = name => (A.fields.watched||[]).some(x => x.toLowerCase() === String(name).toLowerCase());
 function setWatched(name, on) { const f = A.fields; f.watched = (f.watched||[]).filter(x => x.toLowerCase() !== String(name).toLowerCase()); if (on) f.watched.push(name); }
 function boardList() { const f = A.fields;

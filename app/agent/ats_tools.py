@@ -260,7 +260,8 @@ STATIC_PATTERNS = {
     "workday": r"([a-zA-Z0-9\-]+)\.wd\d+\.myworkdayjobs\.com",
     "smartrecruiters": r"jobs\.smartrecruiters\.com/([a-zA-Z0-9\-]+)",
     "recruitee": r"([a-zA-Z0-9\-]+)\.recruitee\.com",
-    "workable": r"apply\.workable\.com/([a-zA-Z0-9\-]+)",
+    # the company's board path; "/j/<code>" (a short job link) and "/api/" name no company
+    "workable": r"apply\.workable\.com/(?!(?:j|api)(?:/|$))([a-zA-Z0-9\-]+)",
 }
 
 # Hints that a JS-rendered page pulls from a given ATS even when the board URL
@@ -459,14 +460,101 @@ def fetch_lever(slug):
         "url": job.get("hostedUrl", ""),
         "location": _lever_location(job),
         "published": _epoch_ms_to_date(job.get("createdAt")),
-        "salary_text": "",
-        "description": re.sub("<[^<]+?>", "",
-                              job.get("descriptionPlain", job.get("description", ""))),
+        "salary_text": _lever_salary_text(job),
+        "description": _lever_description(job),
     } for job in resp.json()]
 
 
+def _strip_html(text):
+    text = re.sub(r"<(br|/p|/li|/h\d)[^>]*>", "\n", text or "", flags=re.I)
+    return html.unescape(re.sub("<[^<]+?>", "", text)).strip()
+
+
+# Pay and the whole posting from the board's own fields. Two reader gaps left
+# pay as "Not posted" on boards that do post it:
+#   Ashby sends pay only when the request adds includeCompensation=true: a
+#     "compensation" block whose "Salary" components carry interval "1 YEAR",
+#     a currencyCode, minValue, and maxValue (a job with no pay has nulls and
+#     empty lists).
+#   Lever splits a posting into descriptionPlain (the opening), "lists" (each a
+#     heading and HTML items: the responsibilities and the requirements), and
+#     additionalPlain (the closing section, where a pay line usually sits).
+#     Keeping the opening only meant a Lever posting was scored on its intro:
+#     no stated minimums and no pay.
+# A pay line is written only for a yearly salary in US dollars, the one kind
+# of amount the kit reads anywhere (job_search_agent.extract_salary_min), which
+# still falls back to the posting text for anything else. Nothing here raises
+# on a block in an unexpected shape: one odd posting must not cost the whole
+# board.
+def _number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _base_salary_line(low, high):
+    """One line extract_salary_min reads as base pay (it takes the low end)."""
+    if _number(high) and high > low:
+        return f"Base salary range: ${low:,.0f} - ${high:,.0f} per year"
+    return f"Base salary: ${low:,.0f} per year"
+
+
+def _ashby_salary_text(compensation):
+    """The yearly US dollar salary in Ashby's compensation block as one pay
+    line, or "". With several pay zones it is the lowest bottom and the highest
+    top: the cautious reading for a pay floor."""
+    if not isinstance(compensation, dict):
+        return ""
+
+    def yearly_usd(parts):
+        return [c for c in (parts if isinstance(parts, list) else [])
+                if isinstance(c, dict) and c.get("compensationType") == "Salary" and c.get("interval") == "1 YEAR"
+                and c.get("currencyCode") == "USD" and _number(c.get("minValue")) and c["minValue"] > 0]
+
+    pay = yearly_usd(compensation.get("summaryComponents"))
+    if not pay:
+        tiers = compensation.get("compensationTiers")
+        pay = yearly_usd([c for t in (tiers if isinstance(tiers, list) else []) if isinstance(t, dict)
+                          for c in (t.get("components") if isinstance(t.get("components"), list) else [])])
+    if not pay:
+        return ""
+    low = min(c["minValue"] for c in pay)
+    return _base_salary_line(low, max([c["maxValue"] for c in pay if _number(c.get("maxValue"))] + [low]))
+
+
+def _lever_salary_text(job):
+    """Lever's own salaryRange ({min, max, currency, interval}) as one pay
+    line, or "". Most boards leave it out and write pay in the closing
+    section, which _lever_description keeps."""
+    pay = job.get("salaryRange")
+    if not isinstance(pay, dict) or str(pay.get("currency") or "").upper() != "USD":
+        return ""
+    if "year" not in str(pay.get("interval") or "").lower() or not _number(pay.get("min")) or pay["min"] <= 0:
+        return ""
+    return _base_salary_line(pay["min"], pay.get("max"))
+
+
+def _lever_description(job):
+    """The whole Lever posting as text, in page order: the opening, each list
+    (its heading, then one line per item), the closing section, and Lever's
+    pay note when there is one."""
+    def text_of(*keys):
+        for k in keys:
+            if isinstance(job.get(k), str) and job[k].strip():
+                return _strip_html(job[k])
+        return ""
+
+    parts = [text_of("descriptionPlain", "description")]
+    lists = job.get("lists")
+    for block in (lists if isinstance(lists, list) else []):
+        if not isinstance(block, dict):
+            continue
+        lines = [_strip_html(block[k]) for k in ("text", "content") if isinstance(block.get(k), str)]
+        parts.append("\n".join(x for x in lines if x))
+    parts += [text_of("additionalPlain", "additional"), text_of("salaryDescriptionPlain", "salaryDescription")]
+    return "\n\n".join(p for p in parts if p)
+
+
 def fetch_ashby(slug):
-    url = f"https://api.ashbyhq.com/posting-api/job-board/{slug}"
+    url = f"https://api.ashbyhq.com/posting-api/job-board/{slug}?includeCompensation=true"
     resp = request_with_retry(requests.get, url, headers=HEADERS, timeout=FETCH_TIMEOUT, attempts=FETCH_ATTEMPTS)
     resp.raise_for_status()
     return [{
@@ -477,7 +565,7 @@ def fetch_ashby(slug):
         "url": job.get("jobUrl", ""),
         "location": job.get("location", ""),
         "published": (job.get("publishedAt") or "")[:10],
-        "salary_text": "",
+        "salary_text": _ashby_salary_text(job.get("compensation")),
         "description": job.get("descriptionPlain", "") or "",
     } for job in resp.json().get("jobs", [])]
 
@@ -640,13 +728,73 @@ def fetch_smartrecruiters(slug):
     return _fetch_details(jobs, detail, f"SmartRecruiters:{slug}")
 
 
+def _workable_location(job):
+    """City, state, and country in one line, with remote or hybrid said in
+    words ("Remote, Columbus, Ohio, United States")."""
+    seen, where = set(), []
+    for part in (job.get("city"), job.get("state"), job.get("country")):
+        if isinstance(part, str) and part.strip() and part.strip().lower() not in seen:
+            seen.add(part.strip().lower())
+            where.append(part.strip())
+    loc = ", ".join(where)
+    kind = str(job.get("workplace_type") or "").lower()
+    if (job.get("telecommuting") is True or kind == "remote") and "remote" not in loc.lower():
+        loc = f"Remote, {loc}" if loc else "Remote"
+    elif kind == "hybrid" and "hybrid" not in loc.lower():
+        loc = f"{loc} (Hybrid)".strip()
+    return loc
+
+
+def fetch_workable(slug):
+    """Workable's public jobs endpoint, the one its help center gives for
+    listing an account's published jobs (no key needed; SOURCES.md):
+    GET https://www.workable.com/api/accounts/{slug}?details=true
+    -> {"name", "description", "jobs": [...]}. An answer in any other shape
+    raises, so the board shows as failed and never as a quiet 0. A job's own
+    page is https://apply.workable.com/{slug}/j/{shortcode}/, the company's
+    board path, so each company is its own board."""
+    url = f"https://www.workable.com/api/accounts/{slug}?details=true"
+    resp = request_with_retry(requests.get, url, headers=HEADERS, timeout=FETCH_TIMEOUT, attempts=FETCH_ATTEMPTS)
+    resp.raise_for_status()
+    data = resp.json()
+    if not isinstance(data, dict) or not isinstance(data.get("jobs"), list):
+        raise ValueError(f"Workable {slug}: unexpected answer {str(data)[:80]}")
+    jobs = []
+    for job in data["jobs"]:
+        if not isinstance(job, dict) or not job.get("shortcode"):
+            continue
+        code = str(job["shortcode"])
+        jobs.append({
+            "source": f"Workable:{slug}",
+            "id": f"workable-{slug}-{code}",
+            "title": job.get("title") or "",
+            "company": slug,
+            "url": f"https://apply.workable.com/{slug}/j/{code}/",
+            "location": _workable_location(job),
+            "published": str(job.get("published_on") or job.get("created_at") or "")[:10],
+            "salary_text": "",
+            "description": _strip_html(job.get("description") if isinstance(job.get("description"), str) else ""),
+        })
+    if data["jobs"] and not jobs:
+        # jobs were listed and none could be read: a failed board, never a quiet 0
+        raise ValueError(f"Workable {slug}: {len(data['jobs'])} jobs in an unexpected shape")
+    return jobs
+
+
 FETCHERS = {
     "greenhouse": fetch_greenhouse,
     "lever": fetch_lever,
     "ashby": fetch_ashby,
     "workday": lambda params: fetch_workday(**params) if params else [],
     "smartrecruiters": fetch_smartrecruiters,
+    "workable": fetch_workable,
 }
+
+# Boards read by scraping a careers page rather than asking a board's feed.
+# A page scraper can read 0 forever after the page changes, so a hand check
+# ("zero_ok") never quiets one (invariants.board_health). The kit has no page
+# scraper today; a reader added here later is covered from its first run.
+SCRAPER_PLATFORMS = frozenset()
 
 
 # Workday is opt-in per company (decided Nov 1, 2026): Workday's own site terms
@@ -714,11 +862,15 @@ def fetch_all_confirmed():
     order. Failed and abandoned boards are warned about and skipped; the
     slowest boards are named."""
     def _on(c):
-        # The kit reads a Workday board only when its entry has workday_ok (see SOURCES.md).
-        return not (c.get("platform") == "workday" and c.get("workday_ok") is not True)
+        # The kit reads a Workday board only when its entry has workday_ok (see SOURCES.md),
+        # and never a kind of board it has no reader for (it would fail on every run).
+        return c.get("platform") in FETCHERS and not (c.get("platform") == "workday" and c.get("workday_ok") is not True)
     companies = followed_companies()
     for company in companies:
-        if not _on(company):
+        if company.get("platform") not in FETCHERS:
+            print(f"  {company['name']}: skipped (the kit has no reader for a {company.get('platform')} board; "
+                  "check its careers page by hand)", file=sys.stderr)
+        elif not _on(company):
             print(f"  {company['name']}: skipped (Workday board is off; turn it on in Setup if you want it read)", file=sys.stderr)
     results = run_concurrently([(c["name"], (lambda c=c: _fetch_company(c))) for c in companies if _on(c)],
                                label="board", total=max(FETCH_SOURCE_BUDGET, FETCH_STAGE_BUDGET - FETCH_STAGE_SLACK))

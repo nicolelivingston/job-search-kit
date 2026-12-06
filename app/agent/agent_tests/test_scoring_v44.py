@@ -178,7 +178,9 @@ class Stretch(unittest.TestCase):
 
     def test_on_shows_a_stretch_under_every_one_miss_row(self):
         line = int(fs.PAY_TARGET) + 50000
-        with Patch(fs, STRETCH_PAY_MIN=line):
+        # remote_only is set here; left unset it follows the work-location
+        # choice (fit scoring 4.5, test_scoring_v45.py)
+        with Patch(fs, STRETCH_PAY_MIN=line, STRETCH_REMOTE_ONLY=True):
             hi = self.two_misses(line + 10000)
             lo = self.two_misses(line - 10000)
             not_remote = self.two_misses(line + 10000, remote=False)
@@ -190,7 +192,7 @@ class Stretch(unittest.TestCase):
         self.assertLessEqual(hi["score"], fs.STRETCH_CAP)
         self.assertLess(fs.STRETCH_CAP, fs.MIN_CAP_ONE)
         self.assertIn("shown as a stretch", hi["breakdown"])
-        with Patch(fs, STRETCH_PAY_MIN=line):
+        with Patch(fs, STRETCH_PAY_MIN=line, STRETCH_REMOTE_ONLY=True):
             self.assertIn("Possible fit, stretch", fs.label_reason(hi))
         self.assertFalse(lo["stretch"])
         self.assertEqual(lo["verdict"], "Poor fit")

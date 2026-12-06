@@ -173,13 +173,25 @@ Version notes
         company carries one of the user's lane fields, the title names the
         lane, or the posting names two or more distinct lane phrases. Caps
         still win.
+  v4.5  The travel screen reads requirements, not statistics. A percent
+        counts only when the posting words it as a travel requirement
+        ("travel up to 40%", "Travel requirement: less than 10%", "15%
+        travel"). A line about travelers, travel bookings, or a share of
+        customers no longer reads as "Travel 60%" and leaves the posting
+        out. A range reads as its high end ("10-25% travel" is 25), and the
+        first travel requirement in the posting is the one that counts
+        (agent_tests/test_travel_requirement.py). Stretch rows follow the
+        user's work-location choice: when "remote_only" isn't set in
+        fit_scoring.STRETCH, it is on for a remote-only search and off for a
+        user who accepts hybrid or onsite work, so that user sees a hybrid
+        stretch row without a second switch (agent_tests/test_scoring_v45.py).
 """
 
 import html
 import re
 from datetime import date, datetime, timedelta
 
-RUBRIC_VERSION = "v4.4"
+RUBRIC_VERSION = "v4.5"
 
 # Verdicts (v3.3). The agent writes AGENT_VERDICTS on every row;
 # HUMAN_VERDICTS are the user's alone and are never overwritten.
@@ -337,8 +349,60 @@ EXCLUDED_COMPANIES = _S("fit_scoring.EXCLUDED_COMPANIES", rx=_rx)
 TITLE_SKIP = _S("fit_scoring.TITLE_SKIP", rx=_rx)
 TITLE_ASK = _S("fit_scoring.TITLE_ASK", rx=_rx)
 
-TRAVEL_RE = re.compile(r"travel[^.%]{0,60}?(\d{1,2})\s*%|(\d{1,2})\s*%[^.%]{0,30}?travel", re.I)
+# v4.5: a percent is a travel requirement only when the posting words it as
+# one. Any percent within a sentence of the letters "travel" used to count, so
+# a company line such as "a favorite of budget travelers ... 60% of our
+# customers" read as "Travel 60%" and left the posting out. Three shapes count:
+#   1. the percent comes right after "travel", with only requirement wording
+#      between ("Travel up to 40%", "Travel requirement: less than 10%",
+#      "travel, about 10%", "Travel is required (up to 20%)");
+#   2. "travel" comes right after the percent ("up to 15% travel", "25%
+#      domestic travel", "15% of your time traveling");
+#   3. "travel", a few words, then a quantity word and the percent ("travel to
+#      customer sites up to 25%").
+# "Travelers", and travel as a line of business ("travel bookings", "travel
+# spend", "travel discount"), never count. A range ("0% - 5%", "10-15%") reads
+# as its high end.
+_TRAVEL_WORD = (r"\btravel(?:l?ing)?\b(?!\s+(?:bookings?|spend|spending|costs?|expenses?|budgets?|"
+                r"market|industry|sector|demand|compan(?:y|ies)|brands?|agents?|agenc(?:y|ies)|sales|"
+                r"volume|revenue|searches|stipends?|discounts?|perks?|benefits?|credits?|allowances?|"
+                r"insurance|tech|technology|apps?|platforms?|products?|sites?|experiences?|plans?|"
+                r"planning|rewards?|points?|deals?)\b)")
+_TRAVEL_NUM = r"(?<![\d.])(?:(\d{1,2})\s*%?\s*(?:-|–|—|to)\s*)?(\d{1,2})\s*%"
+_TRAVEL_QUANT = (r"(?:up to|as much as|at least|a minimum of|minimum of|less than|under|no more than|"
+                 r"approximately|approx\.?|about|around|roughly|~)")
+TRAVEL_REQ_RES = (
+    re.compile(_TRAVEL_WORD
+               + r"(?:\s+(?:requirements?|required|expectations?|expected|commitment|percentage|percent|"
+                 r"amount|frequency|time))?"
+               + r"(?:\s+for\s+(?:this|the)\s+(?:role|position|job))?"
+               + r"(?:\s+(?:is|may be|will be|can be)\s+(?:required|expected|necessary|needed))?"
+               + r"\s*[:,;(\-–—]?\s*"
+               + r"(?:(?:is|of|at|will be|averages?|estimated at)\s+)?"
+               + r"(?:" + _TRAVEL_QUANT + r"\s*)?" + _TRAVEL_NUM, re.I),
+    re.compile(_TRAVEL_NUM
+               + r"\s*(?:of\s+(?:the\s+|your\s+|their\s+)?time\s+(?:spent\s+)?)?"
+               + r"(?:(?:domestic|international|overnight|business|regional|national|global|local|customer|"
+                 r"client|onsite|on-site|field|work-related|work|required|occasional)\s+"
+                 r"(?:(?:and|or)\s+(?:domestic|international)\s+)?)?"
+               + _TRAVEL_WORD, re.I),
+    re.compile(_TRAVEL_WORD + r"[^.%\n•;:]{0,40}?\b" + _TRAVEL_QUANT + r"\s*" + _TRAVEL_NUM, re.I),
+)
 TRAVEL_SKIP_PCT = _S("fit_scoring.TRAVEL_SKIP_PCT")
+
+
+def travel_requirement_pct(body):
+    """The travel a posting requires, as a percent, or None when it states
+    none. The first requirement in the text is the one read, and a range
+    gives its high end (agent_tests/test_travel_requirement.py)."""
+    best = None
+    for rx in TRAVEL_REQ_RES:
+        m = rx.search(body or "")
+        if m and (best is None or m.start() < best.start()):
+            best = m
+    if not best:
+        return None
+    return max(int(g) for g in best.groups() if g is not None)
 
 INDUSTRY_EXCEPTION_RE = _S("fit_scoring.INDUSTRY_EXCEPTION_RE", rx=_rx)
 # Hard-rule codes (HARD_RULES) whose match the exception words above turn into
@@ -643,9 +707,8 @@ def hard_screen(title, text, salary_min=None, company=None, remote_hint=False, c
     if gm:
         worst("skip"); reasons.append(f"{EXCLUDED_INDUSTRY_LABEL}: '{gm.group(0)}' (hard no)")
 
-    tm = TRAVEL_RE.search(body)
-    if tm:
-        pct = int(tm.group(1) or tm.group(2))
+    pct = travel_requirement_pct(body)
+    if pct is not None:
         if pct >= TRAVEL_SKIP_PCT:
             worst("skip"); reasons.append(f"Travel {pct}%")
         else:
@@ -1200,7 +1263,18 @@ _STRETCH = _S("fit_scoring.STRETCH", default={}) or {}
 STRETCH_PAY_MIN = _STRETCH.get("pay_min")
 STRETCH_MISSES = int(_STRETCH.get("misses", 2))
 STRETCH_CAP = int(_STRETCH.get("cap", 59))
-STRETCH_REMOTE_ONLY = bool(_STRETCH.get("remote_only", True))
+
+
+def stretch_remote_only(setting, work_mode):
+    """Whether stretch rows are kept to postings known to be remote. The
+    user's own "remote_only" wins when it is set. Left unset, it follows the
+    user's work-location choice (v4.5): on for a remote-only search, off for
+    a user who accepts hybrid or onsite work, whose own office rules in the
+    hard screen already decide which of those postings pass."""
+    return (work_mode == "remote") if setting is None else bool(setting)
+
+
+STRETCH_REMOTE_ONLY = stretch_remote_only(_STRETCH.get("remote_only"), WORK_MODE)
 
 # v4.4: lane bonus (off unless the user names a lane). Points before the caps
 # when the company carries one of the lane's fields (DOMAIN_SCORES names), the
