@@ -775,6 +775,9 @@ def fetch_workable(slug):
             "salary_text": "",
             "description": _strip_html(job.get("description") if isinstance(job.get("description"), str) else ""),
         })
+    if data["jobs"] and not jobs:
+        # jobs were listed and none could be read: a failed board, never a quiet 0
+        raise ValueError(f"Workable {slug}: {len(data['jobs'])} jobs in an unexpected shape")
     return jobs
 
 

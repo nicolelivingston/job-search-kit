@@ -125,6 +125,10 @@ class Workable(unittest.TestCase):
         with self.assertRaises(ats_tools.requests.HTTPError):
             read({}, code=404)
 
+    def test_jobs_that_cannot_be_read_are_a_failed_board_not_an_empty_one(self):
+        with self.assertRaises(ValueError):
+            read({"name": "Quillco", "jobs": [{"title": "Label Queue Lead", "id": "9100A1B2C3"}, "x"]})
+
     def test_each_company_is_its_own_board(self):
         a = agent._board_scope("https://apply.workable.com/quillco/j/9100A1B2C3/")
         b = agent._board_scope("https://apply.workable.com/harborline/j/9100D4E5F6/")
