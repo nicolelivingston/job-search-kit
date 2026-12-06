@@ -56,6 +56,8 @@ STATISTICS = [
     "Remote. Benefits include 100% paid premiums and a travel stipend.",
     "Fully remote. This role does not require travel.",
     "Our travel insurance product grew 80% this year.",
+    "60% of our customers are travelers.",
+    "Travel bookings grew 40% last year.",
 ]
 
 

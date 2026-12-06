@@ -2,6 +2,28 @@
 
 Plain-words notes for each release, newest first. A kit that's already installed updates itself; your Job Search folder, settings, evidence bank, and tracker are never changed by an update, except where a note below says a setting is updated (after a backup).
 
+## Next release
+(Rename this heading to the version number when you tag the release.)
+
+**New**
+- **Workable boards.** A company whose jobs are on Workable can be followed like the others. Add it in setup or on the Companies page with its careers page or board link, and the daily check reads its board every day.
+- **Pay from Ashby and Lever boards.** When a company posts a salary range in its board's own pay field, the kit reads it, so those postings stop showing pay as "Not posted". A row already in your tracker gets its pay on the next full run and is scored again in that run.
+
+**Changed**
+- **Stretch rows follow where you said you'd work.** If you turned on stretch rows (`fit_scoring.STRETCH`) and you accept hybrid or onsite work, those postings now count without a second switch. For a remote-only search nothing changes, and if you set `remote_only` yourself, it stays as you set it.
+
+**Fixed**
+- **A travel statistic is no longer read as a travel requirement.** A line such as "60% of our customers are travelers" or "travel bookings grew 40%" could leave a posting out as if the job needed that much travel. Now a percent counts only when the posting words it as travel you'd do ("travel up to 25%", "10-15% travel"), and a range counts as its high end (fit scoring 4.5; open postings are rescored on the first full run).
+- **"Remote" somewhere else is no longer shown as remote for you.** A posting listed as "Brazil - Remote" or "Remote (Poland)" is left out unless that place is one of yours, and a posting that lists several places ("Remote, United Kingdom; Remote, United States") is kept when one of them is. The places you work from are still yours to set (`agent.US_LOCATION_KEYWORDS` in SETTINGS.md).
+- **The whole Lever posting is read.** Lever postings were scored on their opening paragraphs only, so their requirements and pay were missed. The lists and the closing section are read now, and rows already in your tracker catch up on the next full run.
+- **A job board the kit can't read no longer fails every day.** A company whose careers page points at a kind of board the kit has no reader for is added as one to check by hand. Before, it was added as a board, failed on every run, and raised a notification after three days.
+
+**Behind the scenes**
+- The run report's "not verified" note follows the same rule as the check that closes old postings, so rows from job sites and LinkedIn links are no longer named.
+- A Tier C row is named for research spend only when it was screened on or after the day it dropped to Tier C.
+- A run that slept and lost its turn to a newer run no longer runs the end-of-run checks against its old fetch.
+- A "checked by hand" mark quiets only a board read from a feed.
+
 ## 0.4.0
 
 **New**
