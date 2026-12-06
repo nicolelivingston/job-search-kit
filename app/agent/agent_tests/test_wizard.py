@@ -221,17 +221,17 @@ class Wizard(unittest.TestCase):
         self.assertTrue(r["ok"], r)
         boards = json.loads((self.settings / "companies.json").read_text())["ats_tools"]["CONFIRMED_COMPANIES"]
         self.assertIn({"name": "Example Corp", "platform": "greenhouse", "slug": "examplecorp"}, boards)
-        # Workday stays off until the user turns it on for that company
+        # an older Workday entry, even one turned on, is shown as not read, and the old switch is gone
         co = json.loads((self.settings / "companies.json").read_text())
-        co["ats_tools"]["CONFIRMED_COMPANIES"].append({"name": "Woodgrove (example)", "platform": "workday",
+        co["ats_tools"]["CONFIRMED_COMPANIES"].append({"name": "Woodgrove (example)", "platform": "workday", "workday_ok": True,
                                                        "slug": {"tenant": "woodgrove", "instance": "wd5", "board": "External"}})
         (self.settings / "companies.json").write_text(json.dumps(co))
         _, c = self.call("/api/companies")
         wd = next(x for x in c["rows"] if x["name"] == "Woodgrove (example)")
-        self.assertEqual((wd["board"]["label"], wd["board"]["workday_ok"]), ("Workday", False))
-        self.assertTrue(self.call("/api/companies/workday", {"name": "Woodgrove (example)", "ok": True})[1]["ok"])
-        boards = json.loads((self.settings / "companies.json").read_text())["ats_tools"]["CONFIRMED_COMPANIES"]
-        self.assertTrue(next(b for b in boards if b["name"] == "Woodgrove (example)")["workday_ok"])
+        self.assertEqual((wd["board"]["label"], wd["board"]["read"], wd["board"]["note"]),
+                         ("Workday", False, "Not read; check its careers page by hand"))
+        code, r = self.call("/api/companies/workday", {"name": "Woodgrove (example)", "ok": True})
+        self.assertFalse(code == 200 and isinstance(r, dict) and r.get("ok"), (code, r))
 
     def test_4d_theme_colors_and_suggest(self):
         _, st = self.call("/api/status")
