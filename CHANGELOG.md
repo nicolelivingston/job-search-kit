@@ -2,8 +2,7 @@
 
 Plain-words notes for each release, newest first. A kit that's already installed updates itself; your Job Search folder, settings, evidence bank, and tracker are never changed by an update, except where a note below says a setting is updated (after a backup).
 
-## Next release
-(Rename this heading to the version number when you tag the release.)
+## 0.4.0
 
 **New**
 - **The digest covers the whole day.** Every run, quick ones too, adds what it found, so the digest no longer says "0 new matches" on a day the quick runs wrote rows.
@@ -25,7 +24,6 @@ Plain-words notes for each release, newest first. A kit that's already installed
 - **Rows with no Pay Basis get one.** A row made by hand, or before the kit wrote Pay Basis, is filled in on its next rescore (Base, or Not posted).
 - **A hiring or benefits line about military service no longer hides a posting.** If your list of industries you won't work in has "military" or "defense", lines such as "including military members and their spouses", "military leave", or "military service" no longer drop a posting or close it. Postings about defense work still do.
 - **One more kind of repost is left out.** A job-site copy that opens "(a staffing firm) is collaborating with (the employer) to connect them with exceptional professionals" is a reposter's copy, so it's left out like the others, and an open copy in your tracker is closed unless you marked it Applying or Passed.
-
 - **One passing mention of a domain word no longer hides a posting.** A word on your list of technical domains to avoid now leaves a posting out when it's in the job title, or when the description uses it at least twice. A single "you'll work with the X team" line doesn't count.
 
 **Behind the scenes**
