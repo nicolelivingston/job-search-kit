@@ -459,14 +459,101 @@ def fetch_lever(slug):
         "url": job.get("hostedUrl", ""),
         "location": _lever_location(job),
         "published": _epoch_ms_to_date(job.get("createdAt")),
-        "salary_text": "",
-        "description": re.sub("<[^<]+?>", "",
-                              job.get("descriptionPlain", job.get("description", ""))),
+        "salary_text": _lever_salary_text(job),
+        "description": _lever_description(job),
     } for job in resp.json()]
 
 
+def _strip_html(text):
+    text = re.sub(r"<(br|/p|/li|/h\d)[^>]*>", "\n", text or "", flags=re.I)
+    return html.unescape(re.sub("<[^<]+?>", "", text)).strip()
+
+
+# Pay and the whole posting from the board's own fields. Two reader gaps left
+# pay as "Not posted" on boards that do post it:
+#   Ashby sends pay only when the request adds includeCompensation=true: a
+#     "compensation" block whose "Salary" components carry interval "1 YEAR",
+#     a currencyCode, minValue, and maxValue (a job with no pay has nulls and
+#     empty lists).
+#   Lever splits a posting into descriptionPlain (the opening), "lists" (each a
+#     heading and HTML items: the responsibilities and the requirements), and
+#     additionalPlain (the closing section, where a pay line usually sits).
+#     Keeping the opening only meant a Lever posting was scored on its intro:
+#     no stated minimums and no pay.
+# A pay line is written only for a yearly salary in US dollars, the one kind
+# of amount the kit reads anywhere (job_search_agent.extract_salary_min), which
+# still falls back to the posting text for anything else. Nothing here raises
+# on a block in an unexpected shape: one odd posting must not cost the whole
+# board.
+def _number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _base_salary_line(low, high):
+    """One line extract_salary_min reads as base pay (it takes the low end)."""
+    if _number(high) and high > low:
+        return f"Base salary range: ${low:,.0f} - ${high:,.0f} per year"
+    return f"Base salary: ${low:,.0f} per year"
+
+
+def _ashby_salary_text(compensation):
+    """The yearly US dollar salary in Ashby's compensation block as one pay
+    line, or "". With several pay zones it is the lowest bottom and the highest
+    top: the cautious reading for a pay floor."""
+    if not isinstance(compensation, dict):
+        return ""
+
+    def yearly_usd(parts):
+        return [c for c in (parts if isinstance(parts, list) else [])
+                if isinstance(c, dict) and c.get("compensationType") == "Salary" and c.get("interval") == "1 YEAR"
+                and c.get("currencyCode") == "USD" and _number(c.get("minValue")) and c["minValue"] > 0]
+
+    pay = yearly_usd(compensation.get("summaryComponents"))
+    if not pay:
+        tiers = compensation.get("compensationTiers")
+        pay = yearly_usd([c for t in (tiers if isinstance(tiers, list) else []) if isinstance(t, dict)
+                          for c in (t.get("components") if isinstance(t.get("components"), list) else [])])
+    if not pay:
+        return ""
+    low = min(c["minValue"] for c in pay)
+    return _base_salary_line(low, max([c["maxValue"] for c in pay if _number(c.get("maxValue"))] + [low]))
+
+
+def _lever_salary_text(job):
+    """Lever's own salaryRange ({min, max, currency, interval}) as one pay
+    line, or "". Most boards leave it out and write pay in the closing
+    section, which _lever_description keeps."""
+    pay = job.get("salaryRange")
+    if not isinstance(pay, dict) or str(pay.get("currency") or "").upper() != "USD":
+        return ""
+    if "year" not in str(pay.get("interval") or "").lower() or not _number(pay.get("min")) or pay["min"] <= 0:
+        return ""
+    return _base_salary_line(pay["min"], pay.get("max"))
+
+
+def _lever_description(job):
+    """The whole Lever posting as text, in page order: the opening, each list
+    (its heading, then one line per item), the closing section, and Lever's
+    pay note when there is one."""
+    def text_of(*keys):
+        for k in keys:
+            if isinstance(job.get(k), str) and job[k].strip():
+                return _strip_html(job[k])
+        return ""
+
+    parts = [text_of("descriptionPlain", "description")]
+    lists = job.get("lists")
+    for block in (lists if isinstance(lists, list) else []):
+        if not isinstance(block, dict):
+            continue
+        lines = [_strip_html(block[k]) for k in ("text", "content") if isinstance(block.get(k), str)]
+        parts.append("\n".join(x for x in lines if x))
+    parts += [text_of("additionalPlain", "additional"), text_of("salaryDescriptionPlain", "salaryDescription")]
+    return "\n\n".join(p for p in parts if p)
+
+
 def fetch_ashby(slug):
-    url = f"https://api.ashbyhq.com/posting-api/job-board/{slug}"
+    url = f"https://api.ashbyhq.com/posting-api/job-board/{slug}?includeCompensation=true"
     resp = request_with_retry(requests.get, url, headers=HEADERS, timeout=FETCH_TIMEOUT, attempts=FETCH_ATTEMPTS)
     resp.raise_for_status()
     return [{
@@ -477,7 +564,7 @@ def fetch_ashby(slug):
         "url": job.get("jobUrl", ""),
         "location": job.get("location", ""),
         "published": (job.get("publishedAt") or "")[:10],
-        "salary_text": "",
+        "salary_text": _ashby_salary_text(job.get("compensation")),
         "description": job.get("descriptionPlain", "") or "",
     } for job in resp.json().get("jobs", [])]
 

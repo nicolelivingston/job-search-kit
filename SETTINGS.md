@@ -31,7 +31,7 @@ listed here.
 | Most office days a week you'd accept? | `fit_scoring.WORK_ARRANGEMENT.max_office_days` | Blank means no limit |
 | Would you work fully onsite? | `fit_scoring.WORK_ARRANGEMENT.onsite_ok` | Only with mode `any` |
 | Would you relocate? | `fit_scoring.WORK_ARRANGEMENT.relocation_ok` | |
-| Which countries or regions can you work from? | `agent.US_LOCATION_KEYWORDS`, `agent.LOCATION_REJECT_KEYWORDS`, `agent.NON_US_REGION_KEYWORDS`, `agent.REMOTE_KEYWORDS`, `fit_scoring.POSTING_REMOTE_RE` | Defaults are US-remote |
+| Which countries or regions can you work from? | `agent.US_LOCATION_KEYWORDS`, `agent.LOCATION_REJECT_KEYWORDS`, `agent.NON_US_REGION_KEYWORDS`, `agent.REMOTE_KEYWORDS`, `fit_scoring.POSTING_REMOTE_RE` | Defaults are US-remote. `US_LOCATION_KEYWORDS` are your own places, whatever country they are in: "remote" with a named place that isn't one of them is left out (see `agent.PLACE_KEYWORDS` under Advanced), and a location that lists several places passes when one of them is yours |
 | How much do you care that a company is remote by design? | `fit_scoring.POSTURE_POINTS` | Remote-only users weight it higher |
 
 ### 3. Rules that rule a job out
@@ -126,6 +126,7 @@ These live in `preferences.json`. The Claude plugin reads them every session (th
 | `agent.AUTO_FOLLOW_MAX` | 60 | The most company boards the daily check follows on its own (your own picks don't count) |
 | `agent.AUTO_FOLLOW_PER_RUN` | 8 | How many companies the full daily run looks up a board for; the rest wait for the next day |
 | `agent.AUTO_FOLLOW_STALE_DAYS` | 90 | A board the kit found is dropped after this many days with no opening on your title list (it can be found again later) |
+| `agent.PLACE_KEYWORDS`, `agent.PLACE_NAMESAKES` | about 110 countries, regions, and a few big cities; "new mexico", "new england", "ontario, ca", "ontario, california" | `PLACE_KEYWORDS`: the places the kit knows by name. "Remote" with one of them, in a location that names none of your own places (`agent.US_LOCATION_KEYWORDS`), is that place's posting and is left out ("Brazil - Remote", "Remote (Poland)"). The list holds the United States along with everywhere else, so it needs no change if you work from another country; set it to `[]` to turn the rule off. Names that are also everyday town names elsewhere (Georgia, Jordan, Lebanon) are left off on purpose. `PLACE_NAMESAKES`: phrases that hold one of those names and mean somewhere else; they are set aside first |
 | `agent.EVERGREEN_AGE_DAYS` | 150 | Postings open this long are flagged as likely evergreen |
 | `agent.AGE_NOTE_DAYS` | 60 | Postings open this long get an age note |
 | `agent.REPOST_WINDOW_DAYS` | 90 | How far back reposts are detected |
