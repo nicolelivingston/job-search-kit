@@ -796,6 +796,10 @@ def _lock_lost():
         return False
     if not _LOCK_LOST_SAID:
         _LOCK_LOST_SAID = True
+        # The stats line of a run that lost its lock says so. Its upkeep never
+        # finished, so it is not the day's full run (hours_since_last_full_run,
+        # run_watch.check_full_runs).
+        STATS.extra["lock_lost"] = True
         logger.warning("this run lost its lock to a newer run (it slept or stalled past the limit); "
                        "it stops here and writes nothing more.")
     return True
@@ -1174,7 +1178,7 @@ def fetch_tracked_posting_keys():
             # board feed under a different URL (weworkremotely.com vs the
             # company's own board) doesn't become a second row. Found when
             # one posting came in twice from two sources.
-            company = _rt(props, "Company").strip().lower()
+            company = company_key(_rt(props, "Company"))
             title = norm_title(_title(props, "Role"))
             if company and title:
                 TRACKED_TITLE_PAIRS.add((company, title))
@@ -1699,6 +1703,17 @@ _PIPELINE_TITLE_RE = re.compile(
     r"(senior|sr\.?|staff|principal|lead|group)\b", re.I)
 
 
+_JOB_BOARD_TAIL_RE = re.compile(r"\s+job\s+board$")
+
+
+def company_key(name):
+    """A company name as the tracker compares it: lower case, single spaces,
+    and without the "Job Board" that We Work Remotely adds to some companies'
+    names (the feed copy of a role was written as a second row beside the
+    company's own row, and the duplicate check compared the raw names)."""
+    return _JOB_BOARD_TAIL_RE.sub("", " ".join((name or "").lower().split()))
+
+
 def norm_title(title):
     """Collapse cosmetic variants so reposts map to one history key."""
     t = re.sub(r"\(.*?\)|\[.*?\]", " ", title.lower())
@@ -1889,7 +1904,7 @@ DIGEST_DAY_FILE = DATA_DIR / "digest_today.json"
 
 
 def write_digest(new_matches, written_count, closed_count, ghost_skipped=(), extra_sections=None,
-                 history=None, today=None, run_kind="full", notes=None, now=None):
+                 history=None, today=None, run_kind="full", notes=None, now=None, rescored_strong=None):
     """Overwrite a small skimmable summary of the day so far. Tier C rows
     (hard-rule fails) are counted but not listed, so digests carry only
     actionable items. Freshest Tier A first, so new postings get seen early.
@@ -1898,7 +1913,11 @@ def write_digest(new_matches, written_count, closed_count, ghost_skipped=(), ext
     match written today, with totals across the day's runs. Before this it
     reported the daily full run alone and could say "0 new matches" on a day
     the quick runs wrote rows. notes: lines for the top of the digest, such
-    as a missed-run alert (run_watch)."""
+    as a missed-run alert (run_watch).
+    rescored_strong: rows already in the tracker that a rescore turned Strong
+    fit in this run (RESCORED_STRONG). They get their own section above the
+    new matches; before this, rows that turned Strong fit in a rescore were
+    left out and the digest could say "No new Tier A or B matches today"."""
     today = today or datetime.now().date()
     now = now or datetime.now()
     actionable = [m for m in new_matches if m[1]["tier"] in ("A", "B")]
@@ -1919,10 +1938,20 @@ def write_digest(new_matches, written_count, closed_count, ghost_skipped=(), ext
     except (OSError, ValueError):
         day = {}
     if not isinstance(day, dict) or day.get("date") != today.isoformat():
-        day = {"date": today.isoformat(), "runs": [], "items": {}, "ghost": {}, "extra": [], "notes": []}
+        day = {"date": today.isoformat(), "runs": [], "items": {}, "ghost": {}, "extra": [], "notes": [], "rescored": {}}
+    day.setdefault("rescored", {})   # a day file saved by an older version has none
     day["runs"].append({"time": now.strftime("%H:%M"), "kind": run_kind, "new": len(new_matches),
                         "written": written_count, "closed": closed_count,
                         "ghost": len(ghost_skipped), "skipped_c": skipped_c})
+    for r in rescored_strong or []:
+        age = r.get("age_days")
+        aged = ("posted date unknown" if age is None else
+                f"posted {age} day{'s' if age != 1 else ''} ago" + (" (FRESH)" if age <= FRESH_DAYS else ""))
+        salary = f" | ${r['salary_min']:,.0f}+" if r.get("salary_min") else " | no range posted"
+        line = (f"- **{r['role']}** at {r['company']} - Tier {r['tier']}, {r['score']}/100{salary} | "
+                f"Strong fit now (was {r['was']}) | {aged}\n  {(r.get('evidence') or '')[:160]}\n  {r.get('url') or ''}")
+        day["rescored"][r.get("url") or r.get("page_id") or f"{r['company']}, {r['role']}"] = {
+            "line": line, "sort": [age if age is not None else 10_000, -r["score"]]}
     for m in actionable:
         job, result, flag, salary_min = m
         salary = f" | ${salary_min:,.0f}+" if salary_min else " | no range posted"
@@ -1948,9 +1977,16 @@ def write_digest(new_matches, written_count, closed_count, ghost_skipped=(), ext
              f"{total('closed')} stale posting(s) closed, "
              f"{total('ghost')} skipped as likely ghost posting(s), "
              f"{total('skipped_c')} Poor fit or Tier C (counted, not listed).", ""]
+    turned = sorted(day["rescored"].values(), key=lambda it: it["sort"])
+    if turned:
+        lines[-2] += f" {len(turned)} row(s) already in the tracker turned Strong fit in a rescore (listed first)."
     for n in day["notes"]:
         lines.append(f"**{n}**")
         lines.append("")
+    if turned:
+        lines.append("## Turned Strong fit in a rescore (already in the tracker)")
+        lines += [it["line"] for it in turned]
+        lines += ["", "## New today"]
     items = sorted(day["items"].values(), key=lambda it: it["sort"])
     lines += [it["line"] for it in items]
     if not items:
@@ -2016,6 +2052,10 @@ def merge_label(existing_label, fresh_label):
 
 
 OPEN_ROWS_CACHE = None   # list of open-row pages, fetched once per run (Oct 30, 2026)
+# Rows already in the tracker that a rescore turned Strong fit in this run,
+# for the digest. Emptied at the start of every run; rescore_page adds to it
+# after the write succeeds.
+RESCORED_STRONG = []
 
 
 def _prop_text(prop):
@@ -2281,12 +2321,67 @@ def rescore_page(page, today):
         # rows made by hand, or before Pay Basis was written, sat blank; fill
         # it the way a new row is filled
         props["Pay Basis"] = {"select": {"name": "Base" if salary else "Not posted"}}
+    # The verdict the row carries after this write: the one written, or the one kept.
+    verdict_after = (props["Overall Verdict"]["select"]["name"] if "Overall Verdict" in props else existing_verdict)
     if patch_page(page["id"], props):
         if company_page_id:
             company_tier_update(company_page_id, profile, result["tier"])
             ensure_company_icon(company_page_id, profile)
+        if verdict_after == "Strong fit" and existing_verdict != "Strong fit":
+            RESCORED_STRONG.append({
+                "page_id": page["id"], "company": company_name or profile.get("name", ""), "role": title,
+                "was": existing_verdict or "no verdict", "score": result["score"], "tier": result["tier"],
+                "salary_min": salary, "age_days": _row_age_days(p, today),
+                "evidence": result["evidence"], "url": p.get("Job Posting", {}).get("url") or ""})
         return 1
     return 0
+
+
+def cap_poor_fit_rows(today):
+    """An open row that says Poor fit reads MIN_CAP_TWO or lower at Tier C,
+    whoever wrote the verdict. cap_kept_poor_fit does this inside
+    rescore_page, but a row is only rescored when the scorer's version, its
+    text, or its pay changes, so a row the daily refresh screened to Poor fit
+    the day after the agent scored it kept its old score and Tier A (and so
+    stayed in the refresh's own view). This pass runs in every full run,
+    after the rescore and after the Poor fit rows that close have closed. It
+    writes the score, the tier, and a line in the breakdown; the verdict and
+    the label are left as they are. A row it can't read is skipped with a
+    line in the log, and the pass never breaks the run. Returns the number
+    of rows changed."""
+    cap = fit_scoring.MIN_CAP_TWO
+    tier_c = fit_scoring.TIER_NAMES["C"]
+    capped = 0
+    try:
+        rows = query_open_rows({"property": "Overall Verdict", "select": {"equals": "Poor fit"}})
+    except Exception as e:   # noqa: BLE001
+        logger.warning(f"Poor fit cap pass could not read the open rows: {e}")
+        return 0
+    for page in rows:
+        try:
+            p = page.get("properties", {})
+            score = (p.get("Role Fit Score") or {}).get("number")
+            tier = _sel(p, "Research Tier")
+            too_high = score is not None and score > cap / 10
+            wrong_tier = bool(tier) and tier != tier_c
+            if not (too_high or wrong_tier):
+                continue
+            props = {}
+            if too_high:
+                props["Role Fit Score"] = {"number": round(cap / 10, 1)}
+            if wrong_tier:
+                props["Research Tier"] = {"select": {"name": tier_c}}
+            was = (f"{score}/10" if score is not None else "no score") + (f" at Tier {tier[:1]}" if tier else "")
+            note = f" Score capped at {cap}: Poor fit kept; the row read {was}."
+            props["Score Breakdown"] = {"rich_text": [{"text": {"content": (
+                _rt(p, "Score Breakdown")[:1900 - len(note)] + note)}}]}
+            if patch_page(page["id"], props):
+                capped += 1
+                logger.info("Poor fit capped: %s, %s read %s (page %s)", _rt(p, "Company"), _title(p, "Role"),
+                            was, page["id"])
+        except Exception as e:   # noqa: BLE001
+            logger.warning(f"Poor fit cap pass skipped row {page.get('id')}: {e}")
+    return capped
 
 
 def refresh_open_rows(all_jobs, history, today):
@@ -2920,16 +3015,50 @@ def network_ok(urls=NETCHECK_URLS, timeout=10):
     return False
 
 
-def hours_since_last_full_run():
-    """Hours since the newest non-dry full run in run_stats, or None if none in 7 days."""
+def hours_since_last_full_run(now=None):
+    """Hours since the newest non-dry full run in run_stats, or None if none
+    in 7 days. A full run that lost its lock does not count: it stopped
+    writing partway, so the day's upkeep never finished."""
     try:
-        runs = [r for r in run_stats.read_recent(7) if r.get("run") == "full" and not r.get("dry_run")]
+        runs = [r for r in run_stats.read_recent(7)
+                if r.get("run") == "full" and not r.get("dry_run") and not r.get("lock_lost")]
     except Exception:   # noqa: BLE001
         return None
     if not runs:
         return None
     last = datetime.fromisoformat(runs[-1]["ts"])
-    return (datetime.now() - last).total_seconds() / 3600
+    return ((now or datetime.now()) - last).total_seconds() / 3600
+
+
+def full_run_retry_hour():
+    """The hour from which a day with no finished full run gets one: the hour
+    after the scheduled full run (app.schedule.full), or 9 when the schedule
+    can't be read."""
+    try:
+        import schedule
+        return (int(str(schedule.schedule()["full"]).split(":")[0]) + 1) % 24
+    except Exception:   # noqa: BLE001
+        return 9
+
+
+def full_run_due(now=None):
+    """Why a quick run should run as the full run instead, or None. Either no
+    full run in the last FULL_RUN_MAX_AGE_HOURS (the computer slept through
+    the scheduled one), or it is past the hour after the scheduled full run
+    and no full run has finished today. Without the second rule, a day whose
+    full run slept or lost its lock waited for the next morning for its
+    rescoring and stale close, because the full run of the evening or the
+    day before was under FULL_RUN_MAX_AGE_HOURS old. While the full run is
+    still going, the lock turns this run away as before."""
+    now = now or datetime.now()
+    age = hours_since_last_full_run(now)
+    if age is None or age > FULL_RUN_MAX_AGE_HOURS:
+        return (f"No full run in the last {FULL_RUN_MAX_AGE_HOURS} hours"
+                f"{'' if age is None else f' ({age:.0f}h ago)'}")
+    since_midnight = (now - datetime(now.year, now.month, now.day)).total_seconds() / 3600
+    if now.hour >= full_run_retry_hour() and age > since_midnight:
+        return "No full run has finished today (the scheduled one slept, was skipped, or lost its lock)"
+    return None
 
 
 def fetch_all_sources():
@@ -2996,6 +3125,75 @@ def missed_run_note(now=None):
         return None
 
 
+def full_run_note(now=None):
+    """The line for the digest when two days have gone by with no full run
+    that kept its lock and ended within an hour, else None. Tells the user
+    once per stretch (run_watch.check_full_runs). Never breaks the run."""
+    if run_stats.DRY_RUN:
+        return None
+    try:
+        import run_watch
+        return run_watch.check_full_runs(run_stats.read_recent(7), now or datetime.now(), send=send_alert,
+                                         agent_path=Path(__file__).resolve())
+    except Exception as e:   # noqa: BLE001
+        logger.warning(f"full-run check failed: {e}")
+        return None
+
+
+# Keep the computer awake while a run works. A run that a sleeping laptop
+# stretched over hours lost its lock to the next run and stopped writing
+# partway. On a Mac the run asks macOS through caffeinate, which ships with
+# it: -i holds off the sleep a Mac takes for lack of use, -s the sleep of a
+# Mac on power that woke with its lid closed, -w ties the request to this
+# process (it ends when the run does, a crash included), and -t ends it after
+# KEEP_AWAKE_MINUTES whatever happens, so a run that hangs can't keep the
+# computer up. It can't start a run on a computer that is already asleep
+# (full_run_due makes that up later in the day), and it does not stop a sleep
+# the user asks for. A skipped run and a dry run never ask. Other systems
+# don't ask yet. agent.KEEP_AWAKE_MINUTES set to 0 turns it off.
+IS_MAC = sys.platform == "darwin"
+KEEP_AWAKE_MINUTES = int(os.environ.get("KEEP_AWAKE_MINUTES")
+                         or _S("agent.KEEP_AWAKE_MINUTES", default=20) or 0)
+CAFFEINATE = "/usr/bin/caffeinate"
+
+
+def keep_awake():
+    """Ask the computer to stay awake while this run works. Returns the
+    caffeinate process, or None when there is nothing to ask (not a Mac, a
+    dry run, turned off) or it could not be started (one line in the log;
+    the run goes ahead)."""
+    if not IS_MAC or run_stats.DRY_RUN or KEEP_AWAKE_MINUTES <= 0:
+        return None
+    try:
+        return subprocess.Popen(
+            [CAFFEINATE, "-i", "-s", "-w", str(os.getpid()), "-t", str(KEEP_AWAKE_MINUTES * 60)],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except Exception as e:   # noqa: BLE001  (staying awake is a help, never a reason to stop the run)
+        logger.warning(f"could not ask the computer to stay awake ({e}); the run goes ahead.")
+        return None
+
+
+def let_sleep(proc):
+    """Give the request back at the end of the run. If caffeinate had already
+    ended by itself, the computer was free to sleep for part of the run, and
+    the log says so. Never raises."""
+    if proc is None:
+        return
+    try:
+        code = proc.poll()
+        if code is None:
+            proc.terminate()
+            proc.wait(timeout=5)
+        elif code == 0:
+            logger.warning(f"the run outlasted its keep-awake request ({KEEP_AWAKE_MINUTES} minutes at most); "
+                           "the computer was free to sleep for the rest of it.")
+        else:
+            logger.warning(f"caffeinate ended by itself (exit {code}), so the computer was not asked to stay "
+                           "awake for the whole run.")
+    except Exception:   # noqa: BLE001
+        pass
+
+
 def main(quick=False):
     """quick=True (the daytime --quick runs, Oct 25, 2026): fetch, write new
     rows, and send fresh Tier A alerts, then stop. Tracker maintenance and
@@ -3004,21 +3202,28 @@ def main(quick=False):
     v4.0 (Nov 7, 2026): a quick run that finds no full run in the last
     FULL_RUN_MAX_AGE_HOURS (the laptop slept through 8am) runs as the full run
     instead, so the digest, rescoring, and stale-close never skip a day.
+    So does a quick run past the hour after the scheduled full run on a day
+    no full run has finished (full_run_due).
     One run at a time: the run takes the run lock first; a second process
-    logs one line and exits (run_lock.py). Dry runs take no lock."""
+    logs one line and exits (run_lock.py). Dry runs take no lock. A run that
+    holds the lock asks the computer to stay awake until it ends (keep_awake)."""
     global _RUN_HOLDS_LOCK, _LOCK_LOST_SAID
     became_full = None
+    launched = "Quick run" if quick else "Run"   # what the schedule started, for the line a skipped run logs
     if quick and not run_stats.DRY_RUN:
-        age = hours_since_last_full_run()
-        if age is None or age > FULL_RUN_MAX_AGE_HOURS:
-            became_full = (f"\nNo full run in the last {FULL_RUN_MAX_AGE_HOURS} hours"
-                           f"{'' if age is None else f' ({age:.0f}h ago)'}; running the full run instead of a quick one.")
+        try:
+            why = full_run_due()
+        except Exception as e:   # noqa: BLE001  (never let this question stop the run itself)
+            why = None
+            logger.warning(f"could not tell whether the full run is due ({e}); running as a quick run.")
+        if why:
+            became_full = f"\n{why}; running the full run instead of a quick one."
             quick = False
     if run_stats.DRY_RUN:
         return _run(quick)
     ok, note = run_lock.acquire("quick" if quick else "full", wait=0 if quick else run_lock.FULL_RUN_WAIT)
     if not ok:
-        print(f"\n=== {'Quick run' if quick else 'Run'} skipped {datetime.now().isoformat(timespec='seconds')}: "
+        print(f"\n=== {launched} skipped {datetime.now().isoformat(timespec='seconds')}: "
               f"{note}. Nothing fetched or written. ===")
         sys.stdout.flush()
         return None
@@ -3027,11 +3232,19 @@ def main(quick=False):
     if note:
         logger.warning(note)
     _RUN_HOLDS_LOCK, _LOCK_LOST_SAID = True, False
-    try:
+    awake = None
+    try:   # everything from here on is inside the try, so the lock is given back whatever happens
+        awake = keep_awake()
+        if awake is not None:
+            STATS.run_facts["kept_awake"] = True   # in the run's stats line, so a slow run can be told from one that never asked
         return _run(quick)
     finally:
         _RUN_HOLDS_LOCK = False
-        run_lock.release()
+        try:
+            run_lock.release()
+        finally:
+            STATS.run_facts.pop("kept_awake", None)
+            let_sleep(awake)
 
 
 def _run(quick=False):
@@ -3054,6 +3267,10 @@ def _run(quick=False):
     watch_note = missed_run_note()
     if watch_note:
         logger.warning(watch_note)
+    slow_note = full_run_note()
+    if slow_note:
+        logger.warning(slow_note)
+    top_notes = [n for n in (watch_note, slow_note) if n]
     today = datetime.now().date()
     today_str = today.isoformat()
     seen = load_seen()
@@ -3061,6 +3278,7 @@ def _run(quick=False):
     STATS.reset()
     global OPEN_ROWS_CACHE
     OPEN_ROWS_CACHE = None
+    RESCORED_STRONG.clear()
     if run_stats.DRY_RUN:
         print("DRY RUN: Notion writes are recorded to dry_run_writes.jsonl, not sent.")
     # Company boards before the feeds, so a posting seen on both keeps the
@@ -3138,7 +3356,7 @@ def _run(quick=False):
             seen.update(ids)
             continue  # never surface hard-excluded postings at all
 
-        dedupe_key = (job["company"].strip().lower(),
+        dedupe_key = (company_key(job["company"]),
                       re.sub(r"\s+", " ", job["title"].strip().lower()))
         if dedupe_key in seen_company_title:
             logger.info("Not written: %r @ %r: same role already handled from another source this run",
@@ -3149,7 +3367,7 @@ def _run(quick=False):
 
         if tracked_keys is not None and (
                 posting_key(job["url"]) in tracked_keys
-                or (job["company"].strip().lower(), norm_title(job["title"])) in TRACKED_TITLE_PAIRS):
+                or (company_key(job["company"]), norm_title(job["title"])) in TRACKED_TITLE_PAIRS):
             # Already a row in the tracker (any status, including Closed and
             # Rejected), by URL or by company + title; don't bring it back as
             # a new Interested row.
@@ -3217,7 +3435,7 @@ def _run(quick=False):
             notify("Job agent", f"{written_count} new match(es) in your Applications tracker.")
         if not run_stats.DRY_RUN:   # quick runs add themselves to the day's digest
             write_digest(new_matches, written_count, 0, ghost_skipped, history=history, today=today,
-                         run_kind="quick", notes=[watch_note] if watch_note else None)
+                         run_kind="quick", notes=top_notes or None)
         print("Quick run done (maintenance and snapshot run with the daily full run; the digest covers the day).")
         write_tracker_snapshot()
         print(STATS.summary_line())
@@ -3261,6 +3479,18 @@ def _run(quick=False):
     if closed_reposts:
         print(f"{closed_reposts} reposter copy row(s) closed (the employer's own posting is the target).")
     STATS.extra["closed_reposts"] = closed_reposts
+    with STATS.stage("cap_poor_fits"):
+        capped_poor = cap_poor_fit_rows(today)                           # a kept Poor fit reads at most MIN_CAP_TWO, Tier C
+    STATS.extra["capped_poor"] = capped_poor
+    if capped_poor:
+        print(f"{capped_poor} Poor fit row(s) that read above {fit_scoring.MIN_CAP_TWO / 10} or off Tier C "
+              f"set to {fit_scoring.MIN_CAP_TWO / 10}, Tier C (the verdict stands).")
+    if RESCORED_STRONG:
+        STATS.extra["rescored_strong"] = len(RESCORED_STRONG)
+        print(f"{len(RESCORED_STRONG)} row(s) already in the tracker turned Strong fit in the rescore "
+              "(listed first in the digest): "
+              + "; ".join(f"{r['company']}, {r['role']} ({r['score']}/100, was {r['was']})" for r in RESCORED_STRONG)
+              + ".")
     with STATS.stage("repair_eeo"):
         eeo_reopened = repair_eeo_closed_rows(today)                     # one-time (v4.1), then no-op
     if eeo_reopened:
@@ -3324,7 +3554,7 @@ def _run(quick=False):
     else:
         write_digest(new_matches, written_count, closed_count, ghost_skipped,
                      extra_sections=extra or None, history=history, today=today,
-                     notes=[watch_note] if watch_note else None)
+                     notes=top_notes or None, rescored_strong=list(RESCORED_STRONG))
         maybe_refresh_market_snapshot(today)
         send_text_digest(new_matches)
 

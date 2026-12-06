@@ -185,13 +185,26 @@ Version notes
         fit_scoring.STRETCH, it is on for a remote-only search and off for a
         user who accepts hybrid or onsite work, so that user sees a hybrid
         stretch row without a second switch (agent_tests/test_scoring_v45.py).
+  v4.6  Three fixes and one optional rule. (1) A years range states its low
+        end as the minimum: "7-10 years", "5 to 8 years" ask for 7 and 5,
+        not 10 and 8. (2) Optional firm years line
+        (fit_scoring.YEARS_FIRM_OVER, off by default): a posting asking for
+        this many years or more over what the user can claim is Poor fit,
+        capped with the two-miss rows and left open, and it never counts as
+        a one-miss Strong fit or a stretch. Under the line a years miss stays
+        one miss, open to negotiation. (3) A company row that was made on
+        arrival and never researched (no Last Researched date, verdict blank
+        or Needs research, and remote posture, risk, time off, and health all
+        unknown) scores as no research: UNRESEARCHED_COMPANY_PTS and "no
+        company research yet", not the points its unknown fields add up to
+        (agent_tests/test_scoring_v46.py).
 """
 
 import html
 import re
 from datetime import date, datetime, timedelta
 
-RUBRIC_VERSION = "v4.5"
+RUBRIC_VERSION = "v4.6"
 
 # Verdicts (v3.3). The agent writes AGENT_VERDICTS on every row;
 # HUMAN_VERDICTS are the user's alone and are never overwritten.
@@ -796,6 +809,42 @@ PAY_IN_TEXT_RE = re.compile(r"\$\s?\d{2,3}(?:,\d{3}|\.\d+\s?k|\s?k)\b", re.I)
 
 YEARS_PM_RE = re.compile(_S("fit_scoring.YEARS_RE"), re.I)   # "N+ years of <the user's field>" near requirement words
 YEARS_LABEL = _S("fit_scoring.YEARS_LABEL", default="years of experience in your field")
+# v4.6: optional. A years minimum this many years or more over what the user
+# can claim is a real miss (Poor fit, left open); under it a years miss stays
+# one negotiable miss. None (the default) leaves the rule off.
+YEARS_FIRM_OVER = _S("fit_scoring.YEARS_FIRM_OVER", default=None)
+
+# v4.6: a range ("7-10 years", "5 to 8 years") states its low end as the
+# minimum. The user's YEARS_RE matches the number before "years"; this reads
+# the low end just before it, when there is one.
+_RANGE_LOW_RE = re.compile(r"(?<![\d$,.])(\d{1,2})\s*(?:-|\u2013|\u2014|to)\s*$", re.I)
+
+
+def _years_asked(text, m):
+    """The years a YEARS_RE match asks for: the low end of a range, else the
+    number itself. None if unreadable."""
+    try:
+        n = int(m.group(1))
+    except (IndexError, TypeError, ValueError):
+        return None
+    low = _RANGE_LOW_RE.search(text[max(0, m.start(1) - 12): m.start(1)])
+    if low and int(low.group(1)) < n:
+        return int(low.group(1))
+    return n
+
+
+def years_firm_miss(text, req_spans=None):
+    """v4.6: the stated years when they are YEARS_FIRM_OVER or more over what
+    the user can claim, else None. Always None when the rule is off."""
+    if not YEARS_FIRM_OVER:
+        return None
+    if req_spans is None:
+        req_spans = required_spans(text)
+    for m in YEARS_PM_RE.finditer(text):
+        n = _years_asked(text, m)
+        if n is not None and n >= YEARS_CLAIMABLE + YEARS_FIRM_OVER and _near_requirement(text, m, req_spans=req_spans):
+            return n
+    return None
 
 MINIMUM_FAMILIES = _S("fit_scoring.MINIMUM_FAMILIES", rx=_rx)
 
@@ -837,9 +886,8 @@ def years_near_miss(text, req_spans=None):
     if req_spans is None:
         req_spans = required_spans(text)
     for m in YEARS_PM_RE.finditer(text):
-        try:
-            n = int(m.group(1))
-        except ValueError:
+        n = _years_asked(text, m)
+        if n is None:
             continue
         if YEARS_CLAIMABLE < n <= YEARS_CLAIMABLE + YEARS_GRACE and _near_requirement(text, m, req_spans=req_spans):
             return f"{n}+ {YEARS_LABEL} asked, {YEARS_CLAIMABLE} claimable: counted as met (within {YEARS_GRACE} year)"
@@ -854,9 +902,8 @@ def missing_minimums(text, req_spans=None):
         req_spans = required_spans(text)
     out = []
     for m in YEARS_PM_RE.finditer(text):
-        try:
-            n = int(m.group(1))
-        except ValueError:
+        n = _years_asked(text, m)
+        if n is None:
             continue
         if n > YEARS_CLAIMABLE + YEARS_GRACE and _near_requirement(text, m, req_spans=req_spans):
             out.append(f"{n}+ {YEARS_LABEL} (claimable: {YEARS_CLAIMABLE})")
@@ -1203,8 +1250,22 @@ UNRESEARCHED_NOTE = "no company research yet"
 POSTURE_POINTS = _S("fit_scoring.POSTURE_POINTS", default={"Structurally remote (no HQ)": 9, "Remote-first with offices": 6, "Unknown": 4})
 
 
-def company_score(company):
+def company_unresearched(company):
+    """v4.6: no company row, or one nobody has researched yet (made on
+    arrival: no Last Researched date, a verdict that is blank or Needs
+    research, and remote posture, risk, time off, and health all unknown)."""
     if not company:
+        return True
+    return (not company.get("last_researched")
+            and (company.get("verdict") or "Needs research") == "Needs research"
+            and (company.get("remote_posture") or "Unknown") == "Unknown"
+            and (company.get("risk") or "Not researched") == "Not researched"
+            and (company.get("pto") or "Unknown") == "Unknown"
+            and (company.get("health") or "Unknown") == "Unknown")
+
+
+def company_score(company):
+    if company_unresearched(company):
         return UNRESEARCHED_COMPANY_PTS, UNRESEARCHED_NOTE
     pts, notes = 0, []
     posture = company.get("remote_posture") or "Unknown"
@@ -1412,8 +1473,10 @@ def score_posting(title, text, salary_min=None, company=None, company_name="",
     if near:
         min_note = near[0].upper() + near[1:] + "."
     one_miss_strong = False
+    # v4.6: years this far over what the user can claim are a real miss
+    firm_years = years_firm_miss(text, req_spans)
     # v4.4: a stretch row is shown, capped under every one-miss row
-    stretch = (STRETCH_PAY_MIN is not None and len(missing) == STRETCH_MISSES and hv != "skip"
+    stretch = (not firm_years and STRETCH_PAY_MIN is not None and len(missing) == STRETCH_MISSES and hv != "skip"
                and (bool(remote_hint) or not STRETCH_REMOTE_ONLY)
                and salary_min is not None and salary_min >= STRETCH_PAY_MIN and score > MIN_CAP_TWO)
     if stretch:
@@ -1426,7 +1489,7 @@ def score_posting(title, text, salary_min=None, company=None, company_name="",
     elif len(missing) >= 2:
         score = min(score, MIN_CAP_TWO)
         min_note = (min_note + " " if min_note else "") + f"Missing {len(missing)} countable minimums, capped at {MIN_CAP_TWO} (recommend against): " + "; ".join(missing) + "."
-    elif len(missing) == 1 and score >= ONE_MISS_STRONG_MIN:
+    elif len(missing) == 1 and score >= ONE_MISS_STRONG_MIN and not firm_years:
         one_miss_strong = True
         min_note = (min_note + " " if min_note else "") + (
             f"Missing 1 countable minimum, not capped (score {ONE_MISS_STRONG_MIN}+ before the cap): {missing[0]}.")
@@ -1435,6 +1498,11 @@ def score_posting(title, text, salary_min=None, company=None, company_name="",
         min_note = (min_note + " " if min_note else "") + f"Missing 1 countable minimum, capped at {MIN_CAP_ONE}: {missing[0]}."
 
     caps_hit = []
+    if firm_years:
+        score = min(score, MIN_CAP_TWO)
+        min_note = (min_note + " " if min_note else "") + (
+            f"{firm_years}+ {YEARS_LABEL} required, {YEARS_CLAIMABLE} claimable: a real miss at "
+            f"{YEARS_FIRM_OVER} or more years over, capped at {MIN_CAP_TWO} (Poor fit).")
     # v4.0: required items the bank can't vouch for (see required_coverage)
     cov = required_coverage(text, req_spans)
     if cov["cap"] is not None:
@@ -1464,7 +1532,9 @@ def score_posting(title, text, salary_min=None, company=None, company_name="",
         tier, verdict = "C", "Poor fit"
     else:
         tier = "A" if score >= 70 else ("B" if score >= 50 else "C")
-        if len(missing) >= 2 and not stretch:
+        if firm_years:
+            verdict, skip_why = "Poor fit", f"{firm_years}+ years required, {YEARS_CLAIMABLE} claimable"
+        elif len(missing) >= 2 and not stretch:
             verdict, skip_why = "Poor fit", f"missing {len(missing)} required"
         elif cov["cap"] == MIN_CAP_TWO:
             verdict, skip_why = "Poor fit", f"{len(cov['unvouched'])} required items outside your evidence"
@@ -1527,7 +1597,7 @@ def score_posting(title, text, salary_min=None, company=None, company_name="",
         "score_uncapped": score_uncapped, "unvouched": cov["unvouched"],
         "stale_pts": stale_pts, "age_days": age_days,
         "one_miss_strong": one_miss_strong and verdict == "Strong fit",
-        "stretch": stretch,
+        "stretch": stretch, "firm_years": firm_years,
         "parts": {"work": work_pts, "gaps": gap_pts, "domain": dom_pts, "level": lvl_pts,
                   "pay": pay_pts, "company": co_pts, "lane": lane_pts},
     }

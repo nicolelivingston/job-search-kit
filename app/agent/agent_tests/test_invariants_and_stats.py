@@ -184,7 +184,9 @@ class InvariantTests(unittest.TestCase):
         self.assertEqual(len(self.fails(f)), 3)
 
     def test_soft_skip_open_and_apply_on_tier_a_are_fine(self):
-        f = invariants.check_rows([R(verdict="Poor fit", tier=TIER_C, pay_basis="Not posted",
+        # The row carries the 4.9 its own label states (the default here is 6,
+        # and a Poor fit above 4.9 is a WARN; test_run_upkeep.py).
+        f = invariants.check_rows([R(verdict="Poor fit", tier=TIER_C, pay_basis="Not posted", score=4.9,
                                      label="Skip (no base pay posted), left open. Tier C, 49/100."),
                                    R(id="2", role="PM II", verdict="Strong fit", tier=TIER_A)], [], [], TODAY)
         self.assertEqual(f, [])
