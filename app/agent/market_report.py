@@ -2,10 +2,12 @@
 """Skills watch: what the postings in your search keep asking for, and where
 you stand on each skill.
 
-Reuses the daily agent's fetchers to pull every live posting from your
-sources, keeps the ones that match your titles, location, and industry
-screens, and counts how many ask for each skill on your list. Each skill
-carries your status:
+Counts the postings the daily full run fetched from Remotive, Remote OK, and
+your company boards (the run hands them over on stdin, so no site is asked
+twice in a day; run by hand, it reads Remote OK and the boards itself and
+leaves Remotive out). It keeps the ones that match your titles, location, and
+industry screens, and counts how many ask for each skill on your list. Each
+skill carries your status:
 
   Skilled      your evidence bank backs it with real examples
   Partial gap  you have some examples, but not the full ask
@@ -329,15 +331,50 @@ def fmt_change(v, points=False):
     return f"+{v}" if v > 0 else str(v)
 
 
-def main():
-    from job_search_agent import (
-        fetch_remotive, fetch_remoteok, get_rejection_reason, industry_flag,
-        extract_salary_min, matches_title,
-    )
+# ---------- the postings it counts ----------
+# Remotive, Remote OK, and the company boards (the sources the report has
+# always used). The daily full run hands over its own fetch on stdin, so no
+# site is asked twice in a day; run by hand, the report reads Remote OK and the
+# boards itself and leaves Remotive out, since Remotive asks to be read at most
+# a few times a day and the daily run reads it (SOURCES.md).
+REPORT_SOURCES = ("Remotive", "RemoteOK")
+REPORT_FIELDS = ("source", "title", "company", "location", "salary_text", "description", "ats_platform")
+JOBS_STDIN_FLAG = "--jobs-stdin"
+
+
+def jobs_for_report(all_jobs):
+    """From a run's own fetch: the postings the report counts, with only the fields it reads."""
+    keep = [j for j in all_jobs if j.get("ats_platform") or j.get("source") in REPORT_SOURCES]
+    return [{k: (j.get(k) or "") for k in REPORT_FIELDS} for j in keep]
+
+
+def jobs_from_stdin(stream=None):
+    """The postings the daily run handed over (JOBS_STDIN_FLAG), read as UTF-8
+    bytes whatever the computer's own text encoding is."""
+    if stream is None:
+        with open(sys.stdin.fileno(), "rb", closefd=False) as raw_stdin:
+            raw = raw_stdin.read()
+    else:
+        raw = stream.read()
+    data = json.loads(raw.decode("utf-8") if isinstance(raw, bytes) else raw)
+    if not isinstance(data, list):
+        raise ValueError("the daily run's postings should be a list")
+    return [j for j in data if isinstance(j, dict)]
+
+
+def fetch_for_report():
+    """Run by hand: Remote OK and the company boards, never Remotive."""
+    from job_search_agent import fetch_remoteok
     from ats_tools import fetch_all_confirmed
+    return fetch_remoteok() + fetch_all_confirmed()
+
+
+def main():
+    from job_search_agent import get_rejection_reason, industry_flag, extract_salary_min, matches_title
 
     skills, source = load_skills()
-    all_jobs = fetch_remotive() + fetch_remoteok() + fetch_all_confirmed()
+    handed = JOBS_STDIN_FLAG in sys.argv[1:]
+    all_jobs = jobs_from_stdin() if handed else fetch_for_report()
     title_matched = [j for j in all_jobs if matches_title(j.get("title", ""))]
     matched = [j for j in title_matched if not get_rejection_reason(j)]
     matched = [j for j in matched
@@ -360,8 +397,10 @@ def main():
     companies = Counter(j["company"].strip().title() for j in matched)
 
     L = [f"# Market snapshot, {today}", ""]
-    L.append(f"Sources: Remotive, RemoteOK, and {len(set(j['source'] for j in all_jobs))} tracked "
-             f"company boards. {len(all_jobs)} live postings scanned; {len(title_matched)} match your titles; "
+    boards = len({j.get("source") for j in all_jobs if j.get("ats_platform")})
+    where = (f"Remotive, Remote OK, and {boards} tracked company boards, from today's daily run" if handed else
+             f"Remote OK and {boards} tracked company boards (Remotive is read only by the daily run, once a day)")
+    L.append(f"Sources: {where}. {len(all_jobs)} live postings scanned; {len(title_matched)} match your titles; "
              f"**{len(matched)} match your search** (titles, location, and industry screens).")
     L.append("")
     L.append("## What the matching market pays (posted minimum base)")

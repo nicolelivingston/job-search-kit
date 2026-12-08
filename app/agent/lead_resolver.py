@@ -39,7 +39,7 @@ import sys as _ks_sys, os as _ks_os
 _ks_sys.path.insert(0, _ks_os.path.dirname(_ks_os.path.dirname(_ks_os.path.abspath(__file__))))
 from kit_settings import data_dir as _ks_data_dir  # agent state lives in the data folder
 
-from ats_tools import CONFIRMED_COMPANIES, FETCHERS, STATIC_PATTERNS, board_read
+from ats_tools import CONFIRMED_COMPANIES, FETCHERS, STATIC_PATTERNS, board_read, board_host_held
 
 CANDIDATE_RESULTS_FILE = _ks_data_dir() / "candidate_results.json"
 BOARD_CACHE_FILE = _ks_data_dir() / "board_lookup_cache.json"
@@ -473,7 +473,10 @@ def resolve(company, title, index=None, job_board_url=None, website=None, today=
                 return result
             # A live board under this slug with no such role: could be the
             # wrong company entirely, so keep probing other guesses.
-    cache[key] = {"platform": None, "slug": None, "name": company, "checked": today.isoformat()}
+    if not board_host_held():
+        # Not remembered while a board asked the kit to slow down (HTTP 429):
+        # an empty answer may only mean the board was skipped this run.
+        cache[key] = {"platform": None, "slug": None, "name": company, "checked": today.isoformat()}
     result.update(status="no_board",
                   note=f"{BOARD_STAMP}: none found {today} (no greenhouse/ashby/lever/smartrecruiters board under "
                        f"{', '.join(company_slug_guesses(company, website))}).")

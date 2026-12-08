@@ -59,7 +59,7 @@ listed here.
 | Which of your fields is your current or most recent job in? | `fit_scoring.SAME_DOMAINS` | One field name from `DOMAIN_SCORES`, or blank. A company tagged with it gets the most careful tailoring (Tier 1: numbers, dates, and inside details kept general). A company with no field set is never Tier 1 on a guess from posting words; Claude checks the tier when drafting |
 | Companies to follow closely (type a name, or paste a careers page link) | `ats_tools.CONFIRMED_COMPANIES`, `ats_tools.CUSTOM_SITE_COMPANIES`, `ats_tools.WATCHED_COMPANIES` | The kit checks these job boards every day. The wizard finds the job board from the name (it shows sample openings so you can confirm it's the right company) or from the careers page. Boards are Greenhouse, Lever, Ashby, SmartRecruiters, or Workable; a Workable board is found from the company's careers page or board link (never from the name alone). The kit never reads Workday or Rippling boards (see SOURCES.md): a company on one is added as a careers page to check by hand, and an older Workday entry is skipped with one line in the run log. `WATCHED_COMPANIES` is the list of names followed closely: every new posting there that passes your filters is called out in the daily digest and the fresh alert, whatever its fit, and the company comes first for research. Each company's details on the Companies page has the same box |
 | Follow new companies for me | `agent.AUTO_FOLLOW` | On by default. When a job site turns up a posting that fits (anything but Poor fit), the daily check looks for that company's own Greenhouse, Lever, Ashby, or SmartRecruiters board and reads it every day from then on. It follows a board only when the posting's own link is on it or the same role is listed there; never Workday or Rippling. Found boards are kept in the data folder (`found_boards.json`), not in your settings, and each can be stopped on the Companies page |
-| We Work Remotely category for your field | `board_feeds.WWR_FEEDS`, `agent.REMOTIVE_SEARCH` | One We Work Remotely category feed, picked from a list. Remotive is read in full unless `REMOTIVE_SEARCH` names search words; your title filter keeps the ones on your list |
+| We Work Remotely category for your field | `board_feeds.WWR_FEEDS`, `agent.REMOTIVE_SEARCH` | One We Work Remotely category feed, picked from a list. Remotive is read in full unless `REMOTIVE_SEARCH` names search words; your title filter keeps the ones on your list. Remotive, Himalayas, and We Work Remotely are read once a day, by the full run, and a We Work Remotely posting keeps its link, not its text (SOURCES.md) |
 
 ### 6. Your evidence and your resume
 | Question | Settings | Notes |
@@ -76,7 +76,7 @@ listed here.
 ### 7. How it runs
 | Question | Settings | Notes |
 |---|---|---|
-| When should it check for new jobs? | `app.schedule.full`, `app.schedule.quick`, `app.schedule.update` | Defaults: 8am full run, quick checks at 11, 2, 5, and 8, update check at 9:30 |
+| When should it check for new jobs? | `app.schedule.full`, `app.schedule.quick`, `app.schedule.update` | Defaults: 8am full run, quick checks at 11, 2, 5, and 8, update check at 9:30. Quick checks skip Remotive, Himalayas, and We Work Remotely, which ask to be read about once a day. Each job site has its own terms, so don't schedule more runs than the defaults (SOURCES.md) |
 | Built-in tracker or Notion? | `app.tracker`, `agent.NOTION_DATABASE_ID`, `agent.NOTION_COMPANIES_DATABASE_ID` | Built-in by default |
 | Should it install updates by itself? | `app.auto_update` | Default on: a daily check of this project's GitHub releases installs signed updates. Off: no daily check; Check for updates in the Start menu still works |
 | (Set by the privacy page) did you confirm the beta terms? | `app.acknowledged` | `{"terms", "date"}`, written when you tick the box on the privacy page; setup asks again if the terms change |
@@ -120,7 +120,7 @@ These live in `preferences.json`. The Claude plugin reads them every session (th
 | `fit_scoring.INDUSTRY_RULE_CODES` | `["industry"]` | Hard-rule codes in `HARD_RULES` whose match becomes a "your call" instead of a Poor fit when one of your exception words is in the posting |
 | `ats_tools.PORTFOLIO_BRAND_SUFFIXES` | empty | `{"Parent name": ["Brand", ...]}` for one job board shared by several brands whose titles end in " \| Brand"; each brand is then tracked as its own company |
 | `fit_scoring.DRAG_DOMAINS` | empty | Field names that pull a mixed company's field points down by 6 when it also carries a better field |
-| `agent.NETCHECK_URLS` | three public job-board hosts | Probed before a run; when none answers, the run is skipped and the next scheduled run retries |
+| `agent.NETCHECK_URLS` | two public job-board addresses (Greenhouse and Ashby) | Probed before a run; when none answers, the run is skipped and the next scheduled run retries. Never a job site's feed |
 | `agent.FRESH_ALERT_DAYS` | 2 | How new a top-tier posting must be to send an alert |
 | `agent.MISSED_RUNS_ALERT` | one day's runs | How many scheduled runs in a row can be missed (the computer off or asleep) before the next run tells you, once per gap, and the digest names it. The default is the number of runs in your daily schedule |
 | `agent.AUTO_FOLLOW_MAX` | 60 | The most company boards the daily check follows on its own (your own picks don't count) |

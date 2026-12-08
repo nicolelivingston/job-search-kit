@@ -34,7 +34,7 @@ import requests
 import ats_tools
 from ats_tools import fetch_all_confirmed, request_with_retry, run_concurrently, FETCHERS
 from ats_tools import HEADERS as FETCH_HEADERS
-from board_feeds import fetch_board_feeds, FEED_HOSTS
+from board_feeds import fetch_board_feeds, FEED_HOSTS, ONCE_A_DAY, TEXT_NOT_KEPT_HOSTS, keeps_no_text, text_not_kept
 from linkedin_alerts import fetch_linkedin_alerts
 import lead_resolver
 import company_follow
@@ -174,13 +174,16 @@ ASK_FLAG_LABEL = _S("agent.ASK_FLAG_LABEL", default="Ask Me First")   # Industry
 # ---------------------------------------------------------------------------
 
 def fetch_remotive():
-    """Free, public API. No key required. https://remotive.com/api-documentation"""
+    """Free, public API. No key required. https://remotive.com/api-documentation
+    Remotive advises reading it at most four times a day, so only the daily
+    full run reads it (board_feeds.ONCE_A_DAY; SOURCES.md)."""
     jobs = []
     try:
         resp = request_with_retry(
             requests.get,
             "https://remotive.com/api/remote-jobs",
             params={"search": REMOTIVE_SEARCH} if REMOTIVE_SEARCH else None,
+            headers={"User-Agent": _ks_user_agent()},   # the kit's name, as on every other request
             timeout=ats_tools.FETCH_TIMEOUT, attempts=ats_tools.FETCH_ATTEMPTS,   # the shared fetch settings
         )
         resp.raise_for_status()
@@ -969,14 +972,17 @@ def snapshot_rich_text(snapshot):
 
 
 def evaluate_job(job, company_page_id, evergreen=False, today=None):
-    """Fit scoring v2 for a fetched posting. Returns the fit_scoring result."""
+    """Fit scoring v2 for a fetched posting. Returns the fit_scoring result.
+    A posting whose text the kit never keeps (board_feeds.keeps_no_text) is
+    scored with quoting off, so its reasons hold none of its words."""
     profile = fetch_company_profile(company_page_id) if company_page_id else {}
     salary_min = extract_salary_min(job.get("salary_text", ""), job.get("description", ""))
-    return fit_scoring.score_posting(
-        job["title"], job.get("description", ""), salary_min=salary_min,
-        company=profile, company_name=job.get("company", ""), evergreen=evergreen, today=today,
-        remote_hint=score_remote(job) == 2, age_days=posting_age_days(job, None, today),
-        salary_text=job.get("salary_text", "") or "")
+    with fit_scoring.quoting(not keeps_no_text(job)):
+        return fit_scoring.score_posting(
+            job["title"], job.get("description", ""), salary_min=salary_min,
+            company=profile, company_name=job.get("company", ""), evergreen=evergreen, today=today,
+            remote_hint=score_remote(job) == 2, age_days=posting_age_days(job, None, today),
+            salary_text=job.get("salary_text", "") or "")
 
 
 def scoring_properties(result, today=None):
@@ -1072,9 +1078,15 @@ def write_to_notion(job, result, flag, salary_min, ghost_note=None, evergreen=Fa
         properties["Posting Health"] = {"select": {"name": "Suspected evergreen"}}
     if ghost_note:
         properties["Role Red Flags"] = {"rich_text": [{"text": {"content": ghost_note[:1900]}}]}
-    snapshot = make_snapshot(job.get("description", ""))
+    no_text = keeps_no_text(job)
+    snapshot = "" if no_text else make_snapshot(job.get("description", ""))
     if snapshot:
         properties["Posting Snapshot"] = {"rich_text": snapshot_rich_text(snapshot)}
+    elif no_text:
+        # A site whose text the kit never keeps (SOURCES.md): scored on the
+        # feed's text in memory, and the row keeps the link only.
+        properties["Score Breakdown"]["rich_text"][0]["text"]["content"] = (
+            TEXT_NOT_KEPT_TAG + " " + TEXT_NOT_KEPT_NOTE + " " + result["breakdown"])[:1900]
     else:
         # Title-only (a LinkedIn card, say): tag the breakdown the same way
         # rescore_tracker does, so the row is rescored once text arrives.
@@ -2136,6 +2148,33 @@ def _row_company_page(props):
 
 NO_SNAPSHOT_TAG = "NO SNAPSHOT"
 
+# A posting from a site whose text the kit never keeps (We Work Remotely;
+# board_feeds.TEXT_NOT_KEPT_HOSTS, SOURCES.md) is scored on the text while the
+# feed is read, and its row keeps the link only. The tag marks that score.
+TEXT_NOT_KEPT_TAG = "TEXT NOT KEPT"
+TEXT_NOT_KEPT_NOTE = "(scored on the job site's text as it was read; this site asks that its text not be saved)."
+
+# The day's text for those postings, by posting_key, in memory for this run
+# only and never written anywhere. A rescore of such a row reads it here; a row
+# whose posting isn't in the day's feed keeps its last score.
+FEED_TEXT = {}
+
+
+def remember_feed_text(all_jobs):
+    """Hold the day's text for postings whose text the kit never keeps."""
+    FEED_TEXT.clear()
+    for job in all_jobs:
+        if keeps_no_text(job) and job.get("description"):
+            key = posting_key(job.get("url"))
+            if key:
+                FEED_TEXT[key] = job["description"]
+
+
+def feed_text_for(url):
+    """Today's feed text for a posting link, or "" when today's feed didn't have it."""
+    key = posting_key(url) if url else None
+    return FEED_TEXT.get(key, "") if key else ""
+
 
 def freshness_edge_days():
     """Ages (in days) at which a row's freshness points change, plus the day
@@ -2169,6 +2208,9 @@ def rescore_tracker(today, limit=150):
         breakdown_now = _rt(p, "Score Breakdown")
         if NO_SNAPSHOT_TAG in breakdown_now and fit_scoring.RUBRIC_VERSION in breakdown_now and not snapshot:
             continue  # already scored title-only and still no text; nothing new
+        url = p.get("Job Posting", {}).get("url")
+        if not snapshot and text_not_kept(url) and not feed_text_for(url):
+            continue  # this site's text isn't kept and today's feed doesn't have it; the last score stands
         updated += rescore_page(page, today)
     return updated
 
@@ -2217,22 +2259,30 @@ def cap_kept_possible_fit(props, result):
                "Possible fit kept from the daily refresh screen.")[:1900]
 
 
-def rescore_page(page, today):
+def rescore_page(page, today, text=None, drop_snapshot=False):
     """Score one open row from its stored fields and patch it. the user's
-    verdicts and labels are never overridden. Returns 1 if patched."""
+    verdicts and labels are never overridden. Returns 1 if patched.
+    A row from a site whose text the kit never keeps is scored on `text`, or
+    on today's feed text (feed_text_for), with quoting off; drop_snapshot also
+    clears a Posting Snapshot saved before that rule, in the same update."""
     p = page.get("properties", {})
     title = _title(p, "Role")
     company_name = _rt(p, "Company")
-    snapshot = clean_posting_text(_rt(p, "Posting Snapshot"))  # older captures are HTML-escaped
+    no_text = text_not_kept(p.get("Job Posting", {}).get("url"))
+    # older captures are HTML-escaped, so the text is cleaned either way
+    snapshot = clean_posting_text(_rt(p, "Posting Snapshot")) if text is None else clean_posting_text(text)
+    if no_text and not snapshot:
+        snapshot = clean_posting_text(feed_text_for(p.get("Job Posting", {}).get("url")))
     salary = p.get("Base Salary", {}).get("number")
     evergreen = _sel(p, "Posting Health") == "Suspected evergreen"
     company_page_id = _row_company_page(p)
     profile = fetch_company_profile(company_page_id) if company_page_id else {}
-    result = fit_scoring.score_posting(title, snapshot, salary_min=salary, company=profile,
-                                       company_name=company_name or profile.get("name", ""),
-                                       evergreen=evergreen, today=today,
-                                       remote_hint=_sel(p, "Remote Status") == "Fully Remote",
-                                       age_days=_row_age_days(p, today))
+    with fit_scoring.quoting(not no_text):
+        result = fit_scoring.score_posting(title, snapshot, salary_min=salary, company=profile,
+                                           company_name=company_name or profile.get("name", ""),
+                                           evergreen=evergreen, today=today,
+                                           remote_hint=_sel(p, "Remote Status") == "Fully Remote",
+                                           age_days=_row_age_days(p, today))
     existing_verdict = _sel(p, "Overall Verdict")
     if not snapshot and result["verdict"] == "Poor fit" and not (
             result.get("hard_skip") and any(r.startswith(("Base", "Company", "Title", "Weak", "One Weak"))
@@ -2275,6 +2325,12 @@ def rescore_page(page, today):
         # Without the posting text the work-type match is title-only; say so.
         props["Score Breakdown"]["rich_text"][0]["text"]["content"] = (
             NO_SNAPSHOT_TAG + " (title-only score; refresh fills it). " + result["breakdown"])[:1900]
+    elif no_text:
+        props["Score Breakdown"]["rich_text"][0]["text"]["content"] = (
+            TEXT_NOT_KEPT_TAG + " " + TEXT_NOT_KEPT_NOTE + " "
+            + props["Score Breakdown"]["rich_text"][0]["text"]["content"])[:1900]
+    if drop_snapshot:
+        props["Posting Snapshot"] = {"rich_text": []}
     if _sel(p, "Domain Tier"):
         props.pop("Domain Tier", None)  # already assigned, don't churn it
     if not _sel(p, "Pay Basis"):
@@ -2319,7 +2375,9 @@ def refresh_open_rows(all_jobs, history, today):
                 # Nov 13, 2026: back on the board's public list, so clear the mark
                 props["Posting Health"] = {"select": None}
             stored = _rt(p, "Posting Snapshot")
-            snap = make_snapshot(job.get("description", ""))
+            # never a snapshot from a site whose text isn't kept (SOURCES.md)
+            no_text = keeps_no_text(job) or text_not_kept(url)
+            snap = "" if no_text else make_snapshot(job.get("description", ""))
             if snapshot_is_stale(stored, snap):
                 props["Posting Snapshot"] = {"rich_text": snapshot_rich_text(snap)}
                 if stored:
@@ -2352,6 +2410,63 @@ def refresh_open_rows(all_jobs, history, today):
 
 
 VERIFY_STAMP_DAYS = 3   # Oct 29, 2026: Last Verified is re-stamped when it is this many days old
+
+KEPT_TEXT_LIMIT = 200   # rows cleared per full run; any left over are cleared on the next one
+_QUOTED_TEXT = re.compile(r"\"[^\"]{3,}\"|\('[^']")   # a reason quoting a posting ('"..."' or " ('...')")
+
+
+def forget_kept_text(today, limit=KEPT_TEXT_LIMIT):
+    """Remove the text an earlier version saved for postings from a site
+    whose text the kit never keeps (We Work Remotely; SOURCES.md). Finds every
+    row, whatever its status, with such a link and a Posting Snapshot. An open
+    row is scored again from that text first, with quoting off, and the text is
+    cleared in the same update. A closed row keeps its score and label: its
+    text is cleared, its breakdown says so, and an agent-written reason that
+    quotes the posting is replaced the same way. Runs on every full run and
+    finds nothing once every row is clear. Returns the number of rows cleared."""
+    if not NOTION_TOKEN:
+        return 0
+    url = f"https://api.notion.com/v1/databases/{NOTION_DATABASE_ID}/query"
+    hosts = [{"property": "Job Posting", "url": {"contains": h}} for h in TEXT_NOT_KEPT_HOSTS]
+    flt = {"and": [hosts[0] if len(hosts) == 1 else {"or": hosts},
+                   {"property": "Posting Snapshot", "rich_text": {"is_not_empty": True}}]}
+    payload, rows = {"filter": flt, "page_size": 100}, []
+    while True:
+        try:
+            resp = request_with_retry(requests.post, url, headers=NOTION_HEADERS, json=payload, timeout=60)
+        except requests.RequestException as e:
+            logger.warning(f"Saved-text cleanup query failed: {e}")
+            return 0
+        if resp.status_code >= 300:
+            logger.warning(f"Saved-text cleanup query failed: {resp.status_code}")
+            return 0
+        data = resp.json()
+        rows.extend(data.get("results", []))
+        if not data.get("has_more"):
+            break
+        payload["start_cursor"] = data["next_cursor"]
+    cleared = 0
+    for page in rows[:limit]:
+        p = page.get("properties", {})
+        if not text_not_kept(p.get("Job Posting", {}).get("url")):
+            continue   # the address only contained the name
+        stored = _rt(p, "Posting Snapshot")
+        if _prop_text(p.get("Status", {})) in OPEN_STATUSES:
+            cleared += rescore_page(page, today, text=stored, drop_snapshot=True)
+            continue
+        note = f"this site's text was removed {today.isoformat()} (the site asks that it not be saved)"
+        props = {"Posting Snapshot": {"rich_text": []},
+                 "Score Breakdown": {"rich_text": [{"text": {"content":
+                     f"{TEXT_NOT_KEPT_TAG}: {note}; the score from before stands."}}]}}
+        label = _rt(p, "Label Reason")
+        verdict = _sel(p, "Overall Verdict")
+        if (label and MACHINE_LABEL.search(label) and verdict not in fit_scoring.HUMAN_VERDICTS
+                and _QUOTED_TEXT.search(label)):
+            props["Label Reason"] = {"rich_text": [{"text": {"content":
+                f"{verdict or 'Closed'}: the reason quoted the posting, and {note}."}}]}
+        if patch_page(page["id"], props):
+            cleared += 1
+    return cleared
 
 
 def list_your_call_rows():
@@ -2585,10 +2700,14 @@ def screen_candidates(today):
     remaining = {}
     for name, spec in candidates.items():
         rec = {"ats": None, "slug": None, "total": 0, "matches": [], "sample": [], "screened": today.isoformat()}
+        limited = False
         for platform in ("greenhouse", "ashby", "lever"):
             for slug in spec.get("slugs", []):
                 try:
                     jobs = FETCHERS[platform](slug)
+                except ats_tools.RateLimited:
+                    limited = True   # the board asked the kit to slow down; this company waits for a later run
+                    break
                 except Exception:
                     jobs = []
                 if jobs:
@@ -2600,8 +2719,11 @@ def screen_candidates(today):
                             rec["matches"].append({"title": t, "location": j.get("location", ""),
                                               "url": j.get("url", ""), "published": j.get("published", "")})
                     break
-            if rec["ats"]:
+            if rec["ats"] or limited:
                 break
+        if limited and not rec["ats"]:
+            remaining[name] = spec   # screened on a later run, not marked as having no board
+            continue
         results[name] = rec
         page_id = spec.get("page_id")
         if page_id:
@@ -2901,9 +3023,10 @@ def board_copy_of(feed_job, board_jobs, today_str):
     return job
 
 
+# Two small board API addresses, never a job site's feed: Remotive's whole
+# feed used to be the third probe, a request it doesn't need (SOURCES.md).
 NETCHECK_URLS = _S("agent.NETCHECK_URLS", default=["https://boards-api.greenhouse.io/v1/boards",
-                                                 "https://api.ashbyhq.com/posting-api/job-board",
-                                                 "https://remotive.com/api/remote-jobs"])
+                                                 "https://api.ashbyhq.com/posting-api/job-board"])
 FULL_RUN_MAX_AGE_HOURS = 26   # a quick run with no full run this recent becomes the full run
 
 
@@ -2913,10 +3036,13 @@ def network_ok(urls=NETCHECK_URLS, timeout=10):
     board by board; now it stops here and the next scheduled run tries again."""
     for url in urls:
         try:
-            requests.get(url, headers={"User-Agent": _ks_user_agent()}, timeout=timeout)
-            return True
+            resp = requests.get(url, headers={"User-Agent": _ks_user_agent()}, timeout=timeout)
         except requests.RequestException:
             continue
+        if getattr(resp, "status_code", None) == 429:
+            # it answered, so the network is up; that site sits this run out (SOURCES.md)
+            ats_tools.hold_after_429(url)
+        return True
     return False
 
 
@@ -2932,14 +3058,23 @@ def hours_since_last_full_run():
     return (datetime.now() - last).total_seconds() / 3600
 
 
-def fetch_all_sources():
+def fetch_all_sources(quick=False):
     """Every source at once (v4.0), results concatenated in source order so
     the first-occurrence dedupe keeps the company's own ATS URL: company
     boards, then feeds, then the title-only LinkedIn leads. Remotive and
-    RemoteOK first, as before."""
-    sources = [("Remotive", fetch_remotive), ("RemoteOK", fetch_remoteok),
-               ("company boards", fetch_all_confirmed), ("feeds", fetch_board_feeds),
-               ("LinkedIn alerts", fetch_linkedin_alerts)]
+    RemoteOK first, as before.
+    quick=True (the quick runs during the day) leaves out the sites that ask
+    to be read about once a day (board_feeds.ONCE_A_DAY: Remotive, Himalayas,
+    and We Work Remotely); the daily full run reads them (SOURCES.md)."""
+    if quick:
+        print(f"  {', '.join(ONCE_A_DAY[:-1])}, and {ONCE_A_DAY[-1]}: read once a day, "
+              "by the daily full run; a quick run skips them.", file=sys.stderr)
+        sources = [("RemoteOK", fetch_remoteok), ("company boards", fetch_all_confirmed),
+                   ("feeds", lambda: fetch_board_feeds(quick=True)), ("LinkedIn alerts", fetch_linkedin_alerts)]
+    else:
+        sources = [("Remotive", fetch_remotive), ("RemoteOK", fetch_remoteok),
+                   ("company boards", fetch_all_confirmed), ("feeds", fetch_board_feeds),
+                   ("LinkedIn alerts", fetch_linkedin_alerts)]
     # company boards and feeds run their own inner pools, so the outer budget
     # is generous; each inner source still has its own budget. The budget is
     # ats_tools.FETCH_STAGE_BUDGET, counted per source from its own start, and
@@ -3068,10 +3203,11 @@ def _run(quick=False):
     # LinkedIn alert leads go last of all: they carry no description, so a
     # copy of the same role from the company's own board should win.
     with STATS.stage("fetch"):
-        all_jobs = fetch_all_sources()
+        all_jobs = fetch_all_sources(quick=quick)
     print(f"Fetched {len(all_jobs)} total postings.")
     sys.stdout.flush()
     STATS.extra["fetched"] = len(all_jobs)
+    remember_feed_text(all_jobs)   # in memory only, for rescoring rows whose text isn't kept
     # LinkedIn cards are title-only; trade each for the company's own posting
     # when the board has it (zero tokens), before anything is scored.
     with STATS.stage("linkedin_leads"):
@@ -3246,6 +3382,11 @@ def _run(quick=False):
         converted = migrate_needs_your_ok(today)                        # one-time, then no-op
     with STATS.stage("refresh_open_rows"):
         verified, dated = refresh_open_rows(all_jobs, history, today)   # snapshots first
+    with STATS.stage("forget_kept_text"):
+        forgotten = forget_kept_text(today)                              # text a site asks us not to keep
+    if forgotten:
+        print(f"{forgotten} row(s) had saved text from a site that asks that its text not be kept; it was removed.")
+    STATS.extra["kept_text_removed"] = forgotten
     with STATS.stage("tracked_leads"):
         lead_rows = resolve_tracked_leads(today)                         # LinkedIn rows -> board posting
     with STATS.stage("rescore_board_matched"):
@@ -3325,7 +3466,7 @@ def _run(quick=False):
         write_digest(new_matches, written_count, closed_count, ghost_skipped,
                      extra_sections=extra or None, history=history, today=today,
                      notes=[watch_note] if watch_note else None)
-        maybe_refresh_market_snapshot(today)
+        maybe_refresh_market_snapshot(today, all_jobs)
         send_text_digest(new_matches)
 
     write_tracker_snapshot()
@@ -3366,11 +3507,14 @@ def write_tracker_snapshot():
         logger.warning(f"tracker snapshot failed: {e}")
 
 
-def maybe_refresh_market_snapshot(today):
+def maybe_refresh_market_snapshot(today, all_jobs=None):
     """Regenerate the market snapshot and the Skills page ranking when the
     newest snapshot is market_report.REFRESH_DAYS old (7 by default) or
     missing, or the morning after the user changes their skills list, so the
-    Skills page builds a weekly trend."""
+    Skills page builds a weekly trend.
+    all_jobs is the full run's own fetch: the report counts those postings
+    (handed over on stdin, never saved) instead of asking every site a second
+    time, so a site read once a day is still asked once (SOURCES.md)."""
     snapshots = sorted(DATA_DIR.glob("Market_Snapshot_*.md"))   # the user's data folder
     if snapshots:
         stamp = snapshots[-1].stem.replace("Market_Snapshot_", "")
@@ -3384,11 +3528,19 @@ def maybe_refresh_market_snapshot(today):
         if fresh and not changed:
             return
     print("Market snapshot is due; refreshing...")
+    cmd = [sys.executable, str(Path(__file__).resolve().parent / "market_report.py")]   # beside this script
+    payload = None
+    if all_jobs is not None:
+        try:
+            import market_report
+            payload = json.dumps(market_report.jobs_for_report(all_jobs))
+            cmd.append(market_report.JOBS_STDIN_FLAG)
+        except Exception as e:   # noqa: BLE001  (the report then reads the sites itself, Remotive left out)
+            logger.warning(f"Could not hand today's postings to the skills watch: {e}")
     try:
         result = subprocess.run(
-            [sys.executable, str(Path(__file__).resolve().parent / "market_report.py")],   # beside this script
-            capture_output=True, text=True, timeout=900,
-            env={**os.environ, **({"AGENT_DRY_RUN": "1"} if run_stats.DRY_RUN else {})})
+            cmd, input=payload, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=900,
+            env={**os.environ, "PYTHONIOENCODING": "utf-8", **({"AGENT_DRY_RUN": "1"} if run_stats.DRY_RUN else {})})
         if result.returncode == 0:
             notify("Job agent", "Weekly skills watch refreshed. "
                    "See the Skills page.")

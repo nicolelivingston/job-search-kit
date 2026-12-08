@@ -38,6 +38,7 @@ import os
 import re
 from datetime import datetime
 import sys
+import threading
 import time
 from urllib.parse import urlparse
 
@@ -151,15 +152,94 @@ def run_concurrently(named_fns, workers=None, budget=None, label="source", total
     return {name: out[name] for name in names}
 
 
+# ---------------------------------------------------------------------------
+# 429: A SITE THAT ASKS THE KIT TO SLOW DOWN (SOURCES.md)
+# A job site or job board that answers 429 (too many requests) is asked
+# nothing more until the run ends: the source that got the 429 says so in one
+# log line, and every later request to that host is refused here, before it
+# is sent. The hold is timed rather than tied to the process, because the
+# tracker page's process can stay up for days; it is longer than any run.
+# Notion asks for something else (developers.notion.com, request limits):
+# wait the seconds in its Retry-After header, then try again.
+# ---------------------------------------------------------------------------
+
+RATE_LIMIT_HOLD = 3600          # seconds a host that answered 429 is left alone
+NOTION_RETRY_AFTER_MAX = 120    # a longer wait than this fails the call; the next run tries again
+# The job boards' own APIs, so a lookup that came back empty while one of
+# them was on hold isn't remembered as "no board" (lead_resolver, company_follow).
+BOARD_API_HOSTS = ("boards-api.greenhouse.io", "api.lever.co", "api.ashbyhq.com",
+                   "api.smartrecruiters.com", "www.workable.com")
+
+_HELD = {}
+_HELD_LOCK = threading.Lock()
+
+
+class RateLimited(requests.RequestException):
+    """A job site or board answered 429 in this run, so the kit asks it
+    nothing more until the next run. A RequestException, so every reader
+    that already handles a failed request handles this one the same way."""
+
+
+def held(host):
+    """True when `host` answered 429 within the last RATE_LIMIT_HOLD seconds."""
+    with _HELD_LOCK:
+        since = _HELD.get((host or "").lower())
+    return since is not None and time.monotonic() - since < RATE_LIMIT_HOLD
+
+
+def board_host_held():
+    """True when one of the job boards' APIs is on hold, so an empty answer
+    from a board may only mean it was skipped."""
+    return any(held(h) for h in BOARD_API_HOSTS)
+
+
+def release_holds():
+    """Forget every hold (tests, or a new run in a long-lived process)."""
+    with _HELD_LOCK:
+        _HELD.clear()
+
+
+def _hold(host):
+    with _HELD_LOCK:
+        _HELD[host] = time.monotonic()
+
+
+def hold_after_429(url):
+    """Put the host of `url` on hold: it answered 429 to a request made
+    outside request_with_retry (the network check before a run)."""
+    host = _host(url)
+    if host:
+        _hold(host)
+
+
+def _retry_after(resp):
+    """Seconds in a Retry-After header, or None when missing or not a number."""
+    try:
+        value = float(str((getattr(resp, "headers", None) or {}).get("Retry-After", "")).strip())
+    except (TypeError, ValueError):
+        return None
+    return value if value >= 0 else None
+
+
 def request_with_retry(request_fn, url, attempts=3, **kwargs):
     """Call request_fn(url, **kwargs) -- e.g. requests.get/post/patch -- retrying
     up to `attempts` times with exponential backoff (1s, 2s, 4s, ...) on
-    network-level failures (timeouts, connection errors). Does not retry on
-    HTTP error status codes; callers still handle those via raise_for_status()
-    or their own status check."""
+    network-level failures (timeouts, connection errors). Other HTTP error
+    statuses are returned; callers still handle those via raise_for_status()
+    or their own status check.
+
+    429 (too many requests) is the exception. From a job site or board it
+    raises RateLimited and puts the host on hold, so later requests to it in
+    this run raise RateLimited before anything is sent. From Notion it is
+    waited out for the Retry-After seconds and tried again; the last try, or
+    a wait over NOTION_RETRY_AFTER_MAX, returns the 429 for the caller."""
     method = getattr(request_fn, "__name__", "get").lower()
+    host = _host(url)
+    notion = host == "api.notion.com"
+    if host and not notion and held(host):
+        raise RateLimited(f"{host} asked the kit to slow down earlier in this run (HTTP 429); "
+                          "it is asked again on the next run")
     run_stats.STATS.note(method, url, kwargs)
-    notion = _host(url) == "api.notion.com"
     if run_stats.DRY_RUN and notion and method in ("post", "patch") \
             and not url.rstrip("/").endswith("/query"):
         # Dry run: Notion reads still happen, writes are recorded, not sent.
@@ -169,9 +249,10 @@ def request_with_retry(request_fn, url, attempts=3, **kwargs):
         if local is not None and local._DATA is not None:
             # Built-in tracker (kit default): answered from local files, no network.
             return local.handle(method, url, kwargs)
+    resp = None
     for attempt in range(attempts):
         try:
-            return request_fn(url, **kwargs)
+            resp = request_fn(url, **kwargs)
         except requests.RequestException as e:
             if attempt == attempts - 1:
                 raise
@@ -179,6 +260,22 @@ def request_with_retry(request_fn, url, attempts=3, **kwargs):
             print(f"[warn] request to {url} failed ({e}); retrying in {wait}s "
                   f"(attempt {attempt + 1}/{attempts})...", file=sys.stderr)
             time.sleep(wait)
+            continue
+        if getattr(resp, "status_code", None) != 429:
+            return resp
+        if not notion:
+            if host:
+                _hold(host)
+            raise RateLimited(f"{host or url} answered 429 (too many requests); "
+                              "the kit asks it nothing more in this run")
+        wait = _retry_after(resp)
+        wait = 2 ** attempt if wait is None else wait
+        if attempt == attempts - 1 or wait > NOTION_RETRY_AFTER_MAX:
+            return resp
+        print(f"[warn] Notion asked the kit to wait (HTTP 429); waiting {wait:g}s, then trying again "
+              f"(attempt {attempt + 1}/{attempts})...", file=sys.stderr)
+        time.sleep(wait)
+    return resp
 
 
 # ---------------------------------------------------------------------------
@@ -584,17 +681,27 @@ DETAIL_WORKERS = 4
 def _fetch_details(jobs, fetch_one, label):
     """Fill description, link, and posted date on the jobs whose title is on the user's list,
     at most DETAIL_CAP of them, DETAIL_WORKERS at a time. A failed detail leaves
-    the listing as it was (title-only), never drops it."""
+    the listing as it was (title-only), never drops it. A 429 stops the rest of
+    the details for this board, with one log line (the host is on hold)."""
     from concurrent.futures import ThreadPoolExecutor
     if DETAIL_TITLE_RE is None:
         return jobs
     want = [j for j in jobs if DETAIL_TITLE_RE.search(j.get("title", ""))][:DETAIL_CAP]
     if not want:
         return jobs
+    stopped, stop_lock = [], threading.Lock()
 
     def fill(job):
+        if stopped:
+            return
         try:
             job.update({k: v for k, v in (fetch_one(job) or {}).items() if v})
+        except RateLimited as e:
+            with stop_lock:
+                first = not stopped
+                stopped.append(e)
+            if first:
+                print(f"  [warn] {label} details stopped: {e}", file=sys.stderr)
         except Exception as e:   # noqa: BLE001
             print(f"  [warn] {label} detail for {job.get('title', '')!r} failed: {e}", file=sys.stderr)
     with ThreadPoolExecutor(max_workers=DETAIL_WORKERS) as pool:
