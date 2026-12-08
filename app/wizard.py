@@ -340,12 +340,33 @@ def tracker_update(body):
     return {"ok": r.status_code < 300}
 
 
+# Sites the kit never opens, even for one link the user pastes: their terms bar
+# automated access by anyone who visits (SOURCES.md). Host suffix -> name.
+NO_FETCH_HOSTS = {"linkedin.com": "LinkedIn", "myworkdayjobs.com": "Workday", "workday.com": "Workday",
+                  "rippling.com": "Rippling"}
+
+
+def no_fetch_site(url):
+    """'LinkedIn', 'Workday', or 'Rippling' for a link the kit never opens, else None."""
+    try:
+        host = (urlsplit(str(url or "").strip()).hostname or "").lower().rstrip(".")
+    except ValueError:
+        return None
+    return next((name for suffix, name in NO_FETCH_HOSTS.items()
+                 if host == suffix or host.endswith("." + suffix)), None)
+
+
 def tracker_add(body, fetch=None):
     """Score a posting the user pasted in and add it to the tracker."""
     a = agent()
     jsa, fs = a["jsa"], a["fs"]
     url = body.get("url", "").strip()
     text = body.get("text", "").strip()
+    site = no_fetch_site(url) if url else None
+    if site and not text:
+        # never opened by the kit, not even once, and not even looked up (SOURCES.md)
+        return {"ok": False, "message": f"The kit doesn't open {site} links. Paste the posting text too, "
+                                        "and it keeps the link on the row."}
     if url:
         try:
             url = check_public_url(url)
@@ -367,15 +388,23 @@ def tracker_add(body, fetch=None):
     head = text[:400].lower()
     remote = bool(fs.POSTING_REMOTE_RE.search(text)
                   or any(kw in head for kw in (jsa.REMOTE_KEYWORDS or [])))
-    result = fs.score_posting(title, text, salary_min=salary, company_name=company, today=date.today(),
-                              remote_hint=remote)
+    # A site whose text the kit never keeps (We Work Remotely; SOURCES.md): the
+    # text is scored here and the row keeps the link, not the text.
+    no_text = bool(url) and jsa.text_not_kept(url)
+    with fs.quoting(not no_text):
+        result = fs.score_posting(title, text, salary_min=salary, company_name=company, today=date.today(),
+                                  remote_hint=remote)
     props = {"Role": {"title": [{"text": {"content": title}}]},
              "Company": {"rich_text": [{"text": {"content": company}}]},
              "Status": {"status": {"name": "Closed" if result.get("hard_skip") else "Interested"}},
              "Source": {"select": {"name": "Added by you"}},
              "Notes": {"rich_text": [{"text": {"content": "Added by you (tracker page or the Claude plugin)."}}]},
-             "Posting Snapshot": {"rich_text": [{"text": {"content": text[:1900]}}]},
              **jsa.scoring_properties(result)}
+    if no_text:
+        props["Score Breakdown"]["rich_text"][0]["text"]["content"] = (
+            f"{jsa.TEXT_NOT_KEPT_TAG} {jsa.TEXT_NOT_KEPT_NOTE} " + props["Score Breakdown"]["rich_text"][0]["text"]["content"])[:1900]
+    else:
+        props["Posting Snapshot"] = {"rich_text": [{"text": {"content": text[:1900]}}]}
     if url:
         props["Job Posting"] = {"url": url}
     if salary:
@@ -630,11 +659,12 @@ def _board_for(name, boards, custom, found=()):
     key = (name or "").strip().lower()
     for i, b in enumerate(boards):
         if (b.get("name") or "").strip().lower() == key:
-            wd = b.get("platform") == "workday"
+            import ats_tools
+            read = ats_tools.board_read(b.get("platform"))
             return {"label": PLATFORM_LABEL.get(b.get("platform"), str(b.get("platform", "")).title()), "platform": b.get("platform"),
                     "url": safe_url(board_link(b.get("platform"), b.get("slug"))), "index": i,
-                    "note": ("Read daily" if b.get("workday_ok") is True else "Not read daily (your choice)") if wd else "Read daily",
-                    "workday_ok": b.get("workday_ok") is True}
+                    "note": "Read daily" if read else "Not read; check its careers page by hand",
+                    "read": read}
     for b in found:
         if _co_key(b.get("name")) == _co_key(name):
             on = b.get("status", "on") == "on"
@@ -787,29 +817,16 @@ def company_add(body, detect=None):
     a = setup_model.read_answers(settings_dir())
     if found.get("board"):
         a["fields"]["boards"].append({**found["board"], "name": name})
-        msg = ("Added. Found a Workday board; it stays off until you turn it on in the company's details."
-               if found["board"]["platform"] == "workday" else f"Added. The daily check will read its {found['board']['platform'].title()} board.")
+        msg = f"Added. The daily check will read its {PLATFORM_LABEL.get(found['board']['platform'], found['board']['platform'].title())} board."
     else:
         a["fields"]["custom_sites"].append({**found.get("custom", {"careers_url": url}), "name": name})
-        msg = (f"Added. Its jobs are on a {found['unread'].title()} board, a kind the kit doesn't read yet, "
+        msg = (f"Added. Its jobs are on a {_unread_words(found['unread'])}, "
                "so check its careers page by hand." if found.get("unread")
                else "Added. No standard job board found, so check its careers page by hand.")
     setup_model.write_answers(settings_dir(), a)
     kit_settings._cache.clear()
     return {**res, "message": msg}
 
-
-def company_workday(body):
-    """Turn reading a company's Workday board on or off (off by default; SOURCES.md)."""
-    a = setup_model.read_answers(settings_dir())
-    b = next((b for b in a["fields"]["boards"] if b.get("platform") == "workday"
-              and (b.get("name") or "").strip().lower() == (body.get("name") or "").strip().lower()), None)
-    if not b:
-        return {"ok": False, "error": "no Workday board for that company"}
-    b["workday_ok"] = body.get("ok") is True
-    setup_model.write_answers(settings_dir(), a)
-    kit_settings._cache.clear()
-    return {"ok": True}
 
 
 def company_follow_set(body):
@@ -955,6 +972,15 @@ def suggest_email(body, opener=None):
     return {"ok": True}
 
 
+def _unread_words(platform):
+    """'Workday board, which the kit doesn't read (...)' or 'Recruitee board, a kind the kit doesn't read yet'."""
+    import ats_tools
+    label = PLATFORM_LABEL.get(platform, str(platform).title())
+    if platform in ats_tools.NEVER_READ:
+        return f"{label} board, which the kit doesn't read ({label}'s terms limit automated tools)"
+    return f"{label} board, a kind the kit doesn't read yet"
+
+
 def detect_board(body):
     url = body.get("url", "").strip()
     name = body.get("name", "").strip()
@@ -962,6 +988,13 @@ def detect_board(body):
     import lead_resolver
     guessed = []
     unread = None
+    # A link to a board the kit never reads is never fetched, not even once.
+    never = next((p for p in sorted(ats_tools.NEVER_READ) if p in ats_tools.STATIC_PATTERNS
+                  and re.search(ats_tools.STATIC_PATTERNS[p], url)), None)
+    if never:
+        return {"ok": True, "custom": {"name": name or url, "careers_url": url,
+                                       "note": f"Its jobs are on a {_unread_words(never)}; check this page by hand."},
+                "unread": never}
     found = lead_resolver.board_from_url(url)
     if not found:   # a link to a board the kit reads only when the user adds it
         found = next(((p, m.group(1)) for p in LINK_ONLY_PLATFORMS
@@ -974,8 +1007,8 @@ def detect_board(body):
         m = (d or {}).get("matches") or {}
         # A kind of board the page links to but the kit has no reader for is
         # one to check by hand; added as a board, it would fail on every run.
-        readable = {p: s for p, s in m.items() if p in ats_tools.FETCHERS}
-        unread = next((p for p in m if p not in ats_tools.FETCHERS), None)
+        readable = {p: s for p, s in m.items() if ats_tools.board_read(p)}
+        unread = next((p for p in m if not ats_tools.board_read(p)), None)
         if readable:
             found = next(iter(readable.items()))
             guessed = [str(t)[:120] for t in (d.get("sample_titles") or []) if t][:3]
@@ -987,7 +1020,7 @@ def detect_board(body):
         return out
     note = "No standard job board found; check this page by hand or ask Claude to watch it."
     if unread:
-        note = (f"Its jobs are on a {unread.title()} board, a kind the kit doesn't read yet; "
+        note = (f"Its jobs are on a {_unread_words(unread)}; "
                 "check this page by hand or ask Claude to watch it.")
     return {"ok": True, "custom": {"name": name or url, "careers_url": url, "note": note},
             **({"unread": unread} if unread else {})}
@@ -1147,8 +1180,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, company_save(b))
             if path == "/api/companies/add":
                 return self._send(200, company_add(b))
-            if path == "/api/companies/workday":
-                return self._send(200, company_workday(b))
+
             if path == "/api/companies/follow":
                 return self._send(200, company_follow_set(b))
             if path == "/api/companies/watch":

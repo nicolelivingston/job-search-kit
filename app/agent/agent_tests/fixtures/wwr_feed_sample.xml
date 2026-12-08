@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- A made-up feed in the shape of a We Work Remotely category feed (RSS 2.0)
+     with one posting, for tests only. The tests fill in the braces from the
+     test person's own answers (agent_tests/person.py), so it is a posting that
+     person would want. "Zarvox quillwork" is a made-up phrase: a test checks
+     that no words from this posting are kept anywhere after a run. -->
+<rss version="2.0">
+  <channel>
+    <title>Made-up test feed</title>
+    <link>https://weworkremotely.com/</link>
+    <description>One made-up posting, for the kit's tests.</description>
+    <item>
+      <link>https://weworkremotely.com/remote-jobs/lumenfold-made-up-role-9100001</link>
+      <title>Lumenfold: {TITLE}</title>
+      <guid>https://weworkremotely.com/remote-jobs/lumenfold-made-up-role-9100001</guid>
+      <region>Anywhere in the World</region>
+      <pubDate>Mon, 07 Dec 2026 09:17:43 +0000</pubDate>
+      <description>Lumenfold is a made-up company that makes planning software for small teams. This role is fully remote. Requirements: {YEARS}+ {YEARS_LABEL}. Hands-on experience with Zarvox quillwork tooling across several teams. Base salary {PAY}.</description>
+    </item>
+  </channel>
+</rss>

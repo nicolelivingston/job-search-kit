@@ -12,8 +12,13 @@ Plain-words notes for each release, newest first. A kit that's already installed
 - **A warning when the full run keeps not finishing.** If two days go by with no full run that ended cleanly, the kit tells you once and the digest says so until one does.
 - **Rows that turn Strong fit in a rescore are in the digest.** A row already in your tracker that a rescore turns Strong fit gets its own section at the top of the day's digest.
 - **A firm line for years asked (optional).** Set `fit_scoring.YEARS_FIRM_OVER` to a number of years, and a posting that asks for that many years or more over what you can claim is Poor fit (left open) instead of one missed requirement.
+- **Each job site's terms, in one place.** SOURCES.md says what each site's terms say, with the date they were read, and how the kit follows them. Setup's How it runs step and the README remind you of your part: don't schedule more runs than the defaults, don't share or republish the listings, and don't add sites that ask not to be read by tool.
 
 **Changed**
+- **Job sites are asked no more often than they ask.** Remotive, Himalayas, and We Work Remotely are read once a day, by the morning run, and the quick checks during the day skip them. The weekly skills watch counts the morning run's postings instead of asking every site again, and the check that you're online before a run no longer asks Remotive.
+- **We Work Remotely postings keep their link, not their text.** We Work Remotely's terms bar saving its listings, so the kit scores each posting while it reads the feed and keeps the title, company, location, date, pay, and link. The score's reasons point you to the posting instead of quoting it. Text an earlier version saved is removed on the first full run (an open row is scored once more from it first).
+- **A site that says "too many requests" is left alone until the next run.** The run log says so in one line. With Notion as your tracker, a "too many requests" answer from Notion is waited out for as long as Notion asks, and then the change is tried again.
+- **Workday boards are no longer read.** Workday's terms bar robots and data mining on its sites and its APIs, and a company's Workday job board loads its jobs from those APIs, so the kit stops reading them, even ones you turned on. A company on Workday is one to check by hand, and its open rows stay as they are. Links to LinkedIn and Workday are never opened either: when you add one of those postings, paste its text too.
 - **Stretch rows follow where you said you'd work.** If you turned on stretch rows (`fit_scoring.STRETCH`) and you accept hybrid or onsite work, those postings now count without a second switch. For a remote-only search nothing changes, and if you set `remote_only` yourself, it stays as you set it.
 - **The day's full run is made up the same day.** When the scheduled full run slept, was skipped, or stopped partway, the first run after the following hour runs as the full run, so the day's rescoring and stale close don't wait for the next morning. A full run that stopped partway no longer counts as the day's full run.
 
@@ -34,6 +39,8 @@ Plain-words notes for each release, newest first. A kit that's already installed
 - A Tier C row is named for research spend only when it was screened on or after the day it dropped to Tier C.
 - A run that slept and lost its turn to a newer run no longer runs the end-of-run checks against its old fetch.
 - A "checked by hand" mark quiets only a board read from a feed.
+- Remotive requests carry the kit's name, like every other request.
+- A board lookup made while a job board was asking the kit to slow down isn't remembered as "no board found", so that company is looked up again later.
 
 ## 0.4.0
 

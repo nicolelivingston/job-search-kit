@@ -201,7 +201,7 @@ const STEPS = [
   ["margin_in","Margins (inches)","","number"],["line_spacing","Line spacing","","number"],
   ["abbreviations","Abbreviations to spell out","","list"],
   ["retired","Wording you've retired","Phrases that should never come back","list"],["once_per_resume","Figures that may appear only once per resume","","list"]]},
- {key:"run", title:"How it runs", sub:"When it checks for new jobs.", fields:[
+ {key:"run", title:"How it runs", sub:"When it checks for new jobs.", before:"run", fields:[
   ["full","Main daily check","Fetches, scores, and tidies your tracker","time"],
   ["quick","Quick checks during the day","One time per line, like 14:00","list"],
   ["auto_update","Install updates automatically","Checks this project's GitHub page once a day. Off means you update with Check for updates in the Start menu","bool"]]},
@@ -220,7 +220,13 @@ function input(key, sec, [k, label, hint, kind, tip]) {
   return `<label for="${id}">${esc(label)}${h}</label>${tp}<input id="${id}" type="${t}" data-k="${id}" data-kind="${kind}" value="${esc(v ?? "")}">`;
 }
 
+// Each job site's own terms, and how the kit follows them (shown in the How it runs step)
+const GH_SOURCES = "https://github.com/nicolelivingston/job-search-kit/blob/main/SOURCES.md";
+const SITE_TERMS_NOTE = `<div class="note"><b>Each job site's own terms</b>
+   <p style="margin:6px 0 0">The kit reads public job feeds for your own search. Each site has its own terms. Don't schedule more runs than the defaults, don't share or republish the listings, and don't add sites that ask you not to read them by tool. Remotive, Himalayas, and We Work Remotely are read once a day, by the main daily check; the quick checks skip them. <a href="${GH_SOURCES}" target="_blank" rel="noopener noreferrer">SOURCES.md</a> lists every site and how the kit follows its terms.</p></div>`;
+
 function custom(name) {
+  if (name === "run") return SITE_TERMS_NOTE;
   if (name === "work") { const f = (k, label, hint, kind, tip) => input(k, "work", [k, label, hint, kind, tip]); return `
    <div class="note"><b>How the kit reads titles</b>
     <ul><li>It looks at the <b>job title</b> only, and keeps a posting when the title has one of your phrases as whole words. Upper or lower case doesn't matter.</li>
@@ -289,9 +295,9 @@ function custom(name) {
     <div id="boards">${boardList()}</div></div>
     <div class="grp"><h3>Where the kit looks</h3>
     <p class="sub">Every day the kit reads these on its own. You don't need to add them.</p>
-    <ul><li><b>Job sites:</b> Remotive, Remote OK, Himalayas, Working Nomads, and We Work Remotely (pick your category below).</li>
-     <li><b>Company job boards:</b> Greenhouse, Lever, Ashby, SmartRecruiters, and Workable boards of every company you follow. Workday boards only when you turn one on.</li>
-     <li><b>Not read:</b> LinkedIn and other sites that don't allow it. When you find a job there, paste its link with Add a posting on the Applications page and it's scored like the rest.</li></ul>
+    <ul><li><b>Job sites:</b> Remotive, Remote OK, Himalayas, Working Nomads, and We Work Remotely (pick your category below). Remotive, Himalayas, and We Work Remotely are read once a day, as they ask.</li>
+     <li><b>Company job boards:</b> Greenhouse, Lever, Ashby, SmartRecruiters, and Workable boards of every company you follow.</li>
+     <li><b>Not read:</b> LinkedIn, Workday boards, and other sites that don't allow it. When you find a job there, paste its link and the posting text with Add a posting on the Applications page and it's scored like the rest.</li></ul>
     <label class="check"><input type="checkbox" id="autof" ${f.auto_follow!==false?"checked":""}><span>Follow new companies for me <span class="hint">When a job site turns up a posting that fits you, the kit looks for that company's own job board and reads it every day from then on, so you see its next opening the day it's posted. It only follows a board it can confirm is that company's. Stop following any of them on the Companies page.</span></span></label>
     <label for="feed">We Work Remotely category for your field</label><select id="feed">${["product","customer support","data","design","marketing","programming","management and finance"].map(x=>`<option ${f.feed===x?"selected":""}>${x}</option>`).join("")}</select></div>`; }
 }
@@ -401,14 +407,14 @@ function domRow(d={name:"",interest:"medium",keywords:[]}) { return `<div class=
   <select class="di">${["high","medium","low","no"].map(x=>`<option value="${x}" ${d.interest===x?"selected":""}>${x==="no"?"Not interested":x[0].toUpperCase()+x.slice(1)}</option>`).join("")}</select>
   <input type="text" class="dk" placeholder="Words, separated by commas" value="${esc((d.keywords||[]).join(", "))}"><button type="button" class="rm" aria-label="Remove">Remove</button></div>`; }
 const PLATFORM_LABEL = {greenhouse:"Greenhouse", lever:"Lever", ashby:"Ashby", workday:"Workday", smartrecruiters:"SmartRecruiters", workable:"Workable"};
+const NOT_READ = ["workday", "rippling"];   // boards the kit never reads (ats_tools.NEVER_READ)
 const isWatched = name => (A.fields.watched||[]).some(x => x.toLowerCase() === String(name).toLowerCase());
 function setWatched(name, on) { const f = A.fields; f.watched = (f.watched||[]).filter(x => x.toLowerCase() !== String(name).toLowerCase()); if (on) f.watched.push(name); }
 function boardList() { const f = A.fields;
   const named = new Set([...f.boards, ...f.custom_sites].map(b => String(b.name).toLowerCase()));
   const loose = (f.watched||[]).filter(n => !named.has(n.toLowerCase()));   // followed closely, no board found yet
   const watch = name => `<label class="check"><input type="checkbox" class="wch" data-name="${esc(name)}" ${isWatched(name)?"checked":""}><span>Follow closely <span class="hint">call out every new opening on my title list</span></span></label>`;
-  const all = [...f.boards.map((b,i)=>[`<b>${esc(b.name)}</b> <small>(${esc(PLATFORM_LABEL[b.platform]||b.platform)} board, read daily${b.platform === "workday" ? " when turned on" : ""})</small>`, (b.platform === "workday"
-    ? `<label class="hint check"><input type="checkbox" class="wdok" data-i="${i}" ${b.workday_ok ? "checked" : ""}><span>Read this Workday board every day. Workday's own terms limit automated tools on Workday's sites; it's unclear whether that covers company career sites. Leave this off to check this company by hand.</span></label>` : "") + watch(b.name)]),
+  const all = [...f.boards.map((b,i)=>[`<b>${esc(b.name)}</b> <small>(${esc(PLATFORM_LABEL[b.platform]||b.platform)} board, ${NOT_READ.includes(b.platform) ? "not read; check its careers page by hand" : "read daily"})</small>`, watch(b.name)]),
     ...f.custom_sites.map(c=>[`<b>${esc(c.name)}</b> <small>(no standard board; check its careers page by hand)</small>`, watch(c.name)]),
     ...loose.map(n=>[`<b>${esc(n)}</b> <small>(followed closely; no board found yet, so its openings on the job sites are called out)</small>`, ""])];
   return all.length ? `<ul class="blist">${all.map(([head, extra],i)=>`<li><div class="bh"><span>${head}</span><button type="button" class="rmb" data-i="${i}">Remove</button></div>${extra}</li>`).join("")}</ul>` : `<p class="hint">None yet.</p>`; }
@@ -445,8 +451,7 @@ function renderSetup(msg="") {
   if (s.custom==="fields") {
     $("#adddom").onclick = () => $("#doms").insertAdjacentHTML("beforeend", domRow());
     $("#doms").onclick = e => { if (e.target.classList.contains("rm")) e.target.closest(".dom").remove(); };
-    $("#boards").onchange = e => { if (e.target.classList.contains("wdok")) A.fields.boards[Number(e.target.dataset.i)].workday_ok = e.target.checked;
-      if (e.target.classList.contains("wch")) setWatched(e.target.dataset.name, e.target.checked); };
+    $("#boards").onchange = e => { if (e.target.classList.contains("wch")) setWatched(e.target.dataset.name, e.target.checked); };
     $("#boards").onclick = e => { if (!e.target.classList.contains("rmb")) return; const f = A.fields; const i = Number(e.target.dataset.i), nb = f.boards.length, nc = f.custom_sites.length;
       const named = new Set([...f.boards, ...f.custom_sites].map(b => String(b.name).toLowerCase()));
       const loose = (f.watched||[]).filter(n => !named.has(n.toLowerCase()));
@@ -457,7 +462,7 @@ function renderSetup(msg="") {
     const addBoard = board => { const f = A.fields; const key = JSON.stringify([board.platform, board.slug]).toLowerCase();
       if (!f.boards.some(b => JSON.stringify([b.platform, b.slug]).toLowerCase() === key)) f.boards.push(board);
       setWatched(board.name, true);
-      say(board.platform === "workday" ? "Added. It's a Workday board, so it stays off until you tick the box under it." : `Added. The kit will read its ${PLATFORM_LABEL[board.platform]||board.platform} board every day.`); finish(); };
+      say(`Added. The kit will read its ${PLATFORM_LABEL[board.platform]||board.platform} board every day.`); finish(); };
     $("#detect").onclick = async () => { const name = $("#bname").value.trim(), url = $("#burl").value.trim(); $("#bconfirm").innerHTML = "";
       if (!name && !url) { say("Type a company name, or paste the link to its careers page."); return; }
       say("Looking...");
@@ -654,7 +659,7 @@ function openColors() {
   bind();
 }
 function openAddPosting() {
-  openDrawer(`<div class="dhead"><div><h2>Add a posting</h2><p class="muted" style="margin:0;font-size:13px">Found a job on LinkedIn or anywhere else? Paste the link, or the posting text if the link won't open.</p></div>${xButton}</div>
+  openDrawer(`<div class="dhead"><div><h2>Add a posting</h2><p class="muted" style="margin:0;font-size:13px">Found a job on LinkedIn or anywhere else? Paste the link, or the posting text if the link won't open. For LinkedIn and Workday links, paste the text too: the kit doesn't open those sites.</p></div>${xButton}</div>
    <label for="aurl">Link to the posting</label><input id="aurl" type="text">
    <div class="two" style="margin-top:12px"><div><label for="atitle">Job title</label><input id="atitle" type="text"></div><div><label for="aco">Company</label><input id="aco" type="text"></div></div>
    <label for="atext">Posting text <span class="hint">Optional</span></label><textarea id="atext" rows="6"></textarea>
@@ -723,7 +728,7 @@ function openCompany(key, onCompaniesPage) {
     ...(c.researched || c.sources ? [["Researched", (c.researched || "Date not noted") + (c.sources ? ". From: " + c.sources : "")]] : [])];
   openDrawer(`<div class="dhead"><div><h2>${esc(c.name)}</h2><p class="muted" style="margin:0">${esc(c.field || "Field unknown")} · ${esc(c.posture)}</p></div>${xButton}</div>
    <div class="pills">${pill(c.verdict, CO_VERDICT_COLOR[c.verdict])}${pill("Risk: " + c.risk, RISK_COLOR[c.risk])}</div>
-   ${c.board.platform === "workday" ? `<label class="wd"><input type="checkbox" id="wdok" ${c.board.workday_ok ? "checked" : ""}><span>Read this Workday board every day. Workday's own terms limit automated tools on Workday's sites; it's unclear whether that covers company career sites. Leave this off to check this company by hand.</span></label><p id="wdmsg" class="hint"></p>` : ""}
+
    <label class="check" style="font-size:13px"><input type="checkbox" id="cowatch" ${c.watched ? "checked" : ""}><span>Follow closely <span class="hint">Call out every new opening here that's on your title list, whatever its fit, and put this company first for research</span></span></label>
    ${c.board.found ? `<p style="margin:8px 0 0;font-size:13px">${c.board.following ? "The daily check found this company's job board and reads it every day." : "You stopped following this company's job board."} <button type="button" id="cofollow" style="height:30px">${c.board.following ? "Stop following" : "Follow again"}</button></p>` : ""}
    <p id="cowmsg" class="hint" role="status"></p>
@@ -740,9 +745,6 @@ function openCompany(key, onCompaniesPage) {
   const fo = $("#cofollow"); if (fo) fo.onclick = async () => { const on = !c.board.following; const r = await api("/api/companies/follow", {name: c.name, on});
     if (!r.ok) { $("#cowmsg").textContent = r.error || "Couldn't save that."; return; }
     C = await api("/api/companies"); if (onCompaniesPage) drawCompanies(); openCompany(key, onCompaniesPage); };
-  const wd = $("#wdok"); if (wd) wd.onchange = async () => { const r = await api("/api/companies/workday", {name: c.name, ok: wd.checked});
-    $("#wdmsg").textContent = r.ok ? (wd.checked ? "On. The next daily check reads this board." : "Off. Check this company by hand.") : (r.error || "Couldn't save that.");
-    if (r.ok) { c.board.workday_ok = wd.checked; c.board.note = wd.checked ? "Read daily" : "Not read daily (your choice)"; } };
 }
 function editCompany(key, onCompaniesPage) {
   const c = findCo(key); if (!c) return; const ch = C.choices || {};
@@ -812,7 +814,8 @@ async function renderProfile() {
     <div><label for="p-full">Daily check</label><input id="p-full" type="time" value="${esc(run.full)}"></div>
     <div><label for="p-quick">Quick checks during the day <span class="hint">Like 11:00, 14:00</span></label><input id="p-quick" type="text" value="${esc((run.quick||[]).join(", "))}"></div></div>
     <label class="check" style="margin-top:14px"><input type="checkbox" id="p-upd" ${run.auto_update?"checked":""}><span>Install updates by itself (signed releases only, 72 hours after they come out)</span></label>
-    <p class="muted" style="margin:14px 0 0;font-size:13px">Your folder: ${esc(String(ST.settings||"").replace(/[\\/]settings$/,""))}. Daily backups: 14 days kept.</p>
+    <p class="muted" style="margin:14px 0 0;font-size:13px">Each job site has its own terms, so keep to the default number of checks. <a href="${GH_SOURCES}" target="_blank" rel="noopener noreferrer">SOURCES.md</a> has each site's terms.</p>
+    <p class="muted" style="margin:8px 0 0;font-size:13px">Your folder: ${esc(String(ST.settings||"").replace(/[\\/]settings$/,""))}. Daily backups: 14 days kept.</p>
     <p style="margin:8px 0 0;font-size:13px"><a href="#setup">All setup steps</a> · <a href="#advanced">Advanced settings</a></p></div>`;
   $$("input[name=p-mode]").forEach(x => x.onchange = () => { $("#p-commute").hidden = x.value === "remote"; });
   $$("[data-step]", el).forEach(x => x.onclick = () => { step = Number(x.dataset.step); });
@@ -836,7 +839,7 @@ function renderHelp() {
   el.innerHTML = `<div class="help"><h1>Help</h1><p style="margin:0 0 8px;color:var(--text2)">What every column means, where its information comes from, and a few ways to work faster.</p>
    <p style="margin:0 0 20px"><a href="#help" data-jump="where">Where the information comes from</a> · <a href="#help" data-jump="apps">Applications columns</a> · <a href="#help" data-jump="cos">Companies columns</a> · <a href="#help" data-jump="tips">Tips</a> · <a href="#help" data-jump="broken">Something went wrong?</a> · <a href="#suggest">Suggest an idea</a></p>
    <div class="card" id="where"><h2>Where the information comes from</h2><ul>
-    <li><b>The daily check</b> reads five job sites (Remotive, Remote OK, We Work Remotely, Himalayas, and Working Nomads) and the job boards of the companies you follow, and adds postings that pass your search profile. It fills Role, Company, Fit, Base pay, Work, Posted, Open roles, and Job board.</li>
+    <li><b>The daily check</b> reads five job sites (Remotive, Remote OK, We Work Remotely, Himalayas, and Working Nomads) and the job boards of the companies you follow, and adds postings that pass your search profile. It fills Role, Company, Fit, Base pay, Work, Posted, Open roles, and Job board. Remotive, Himalayas, and We Work Remotely are read once a day, as they ask, and a We Work Remotely posting keeps its link but not its text, since that site asks that its listings not be saved.</li>
     <li><b>Companies it finds.</b> When a job site turns up a posting that fits you, the kit looks for that company's own job board (Greenhouse, Lever, Ashby, or SmartRecruiters) and reads it every day from then on. It only follows a board it can confirm is that company's, and it drops one that has had nothing on your title list for 90 days. Stop following any company in its details, or turn the whole thing off in Setup, Fields and companies.</li>
     <li><b>You</b> set Status and the company Verdict, and anything else you want to change. Your changes are never overwritten by the daily check.</li>
     <li><b>Research</b> (Risk level, ratings, benefits, perks, values, and flags) is filled in by you, or by Claude when you say <b>research my companies</b>: it looks up the companies you follow closely and the ones with a top-fit posting, shows you what it found with links, and saves only what you approve. Neither the kit nor Claude opens Glassdoor or other review sites (their terms don't allow it); you read those numbers yourself.</li>
@@ -857,7 +860,7 @@ function renderHelp() {
     ["Field","What the company does, in a few words."],
     ["How it works","Fully remote (no headquarters), Remote-first (offices exist, remote is normal), Hybrid, Onsite, or Unknown."],
     ["Company","<b>Following closely</b> under a name means you asked for every new opening there to be called out. Turn it on or off in the company's details."],
-    ["Job board","A link to the company's job board, and whether the daily check reads it. \"The daily check found it\" means the kit followed the board on its own after a fitting posting turned up there. Workday boards are off until you turn them on in the company's details, because Workday's terms limit automated tools. \"Careers page\" means there's no standard board, so check it by hand. If a board you follow stops listing jobs for three days after listing five or more, a banner on the Applications page says so: the company has usually moved its jobs to another site, so open its careers page and add it again."],
+    ["Job board","A link to the company's job board, and whether the daily check reads it. \"The daily check found it\" means the kit followed the board on its own after a fitting posting turned up there. Workday boards are never read, because Workday's terms limit automated tools, so a company on one is one to check by hand. \"Careers page\" means there's no standard board, so check it by hand. If a board you follow stops listing jobs for three days after listing five or more, a banner on the Applications page says so: the company has usually moved its jobs to another site, so open its careers page and add it again."],
     ["Open roles","Postings at this company in your tracker that passed your search profile and are still open. Not every job the company has."],
     ["Your applications","How many of your applications there are still To Do or In Progress."],
     ["Verdict","<b>Pursue:</b> you want to work here; apply to good fits. <b>Watch list:</b> you like it, but there's nothing to apply to right now. <b>Not reviewed yet:</b> the kit added it and you haven't looked. <b>Not a fit:</b> you've decided against it, and its new postings close automatically."],

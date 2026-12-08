@@ -16,6 +16,10 @@ Every fetcher returns the same job dict the agent uses everywhere:
 and swallows its own errors with a [warn] line, so one dead feed never stops
 the run. Feeds are recency-windowed, so the agent never treats a posting that
 has dropped out of a feed as closed (see FEED_HOSTS and close_stale_postings).
+
+Each site's own terms (SOURCES.md): We Work Remotely and Himalayas are read
+once a day, by the daily full run (ONCE_A_DAY), and We Work Remotely's text is
+never kept (TEXT_NOT_KEPT_HOSTS).
 """
 
 import html
@@ -24,10 +28,11 @@ import sys
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
+from urllib.parse import urlparse
 
 import requests
 
-from ats_tools import request_with_retry, FETCH_TIMEOUT, FETCH_ATTEMPTS   # the feeds use the shared fetch settings
+from ats_tools import request_with_retry, RateLimited, FETCH_TIMEOUT, FETCH_ATTEMPTS   # the feeds use the shared fetch settings
 
 import sys as _ua_sys, os as _ua_os
 _ua_sys.path.insert(0, _ua_os.path.dirname(_ua_os.path.dirname(_ua_os.path.abspath(__file__))))
@@ -37,6 +42,36 @@ HEADERS = {"User-Agent": _ks_ua()}
 # Hosts whose postings come from a recency-windowed feed. A row whose Job
 # Posting URL is on one of these is never marked stale by the agent.
 FEED_HOSTS = ("weworkremotely.com", "himalayas.app", "workingnomads.com")
+
+# Sites that ask to be read about once a day (SOURCES.md): Remotive advises at
+# most four times a day, Himalayas says polling more than once a day gains
+# nothing, and We Work Remotely asks that its servers not be overburdened. The
+# daily full run reads them; the quick runs during the day skip them. (Remotive
+# is read by job_search_agent.fetch_remotive.)
+ONCE_A_DAY = ("Remotive", "Himalayas", "We Work Remotely")
+
+# Sites whose posting text the kit never keeps (SOURCES.md). We Work
+# Remotely's terms bar saving or storing its listings, so its postings are
+# scored from the feed while it is read, and a row keeps the title, company,
+# location, date, pay, and link: no Posting Snapshot, and no words quoted from
+# the posting in its score's reasons.
+TEXT_NOT_KEPT_HOSTS = ("weworkremotely.com",)
+TEXT_NOT_KEPT_SOURCES = ("We Work Remotely",)
+
+
+def text_not_kept(url):
+    """True for a posting link on a site whose text the kit never keeps."""
+    try:
+        host = (urlparse(str(url or "").strip()).hostname or "").lower().rstrip(".")
+    except ValueError:
+        return False
+    return any(host == h or host.endswith("." + h) for h in TEXT_NOT_KEPT_HOSTS)
+
+
+def keeps_no_text(job):
+    """True for a fetched posting whose text the kit never keeps, by its link
+    or by the feed it came from."""
+    return text_not_kept(job.get("url")) or job.get("source") in TEXT_NOT_KEPT_SOURCES
 
 
 def _iso(dt):
@@ -140,12 +175,17 @@ def _parse_rss(xml_text, source, id_prefix):
 
 
 def fetch_weworkremotely():
+    """Every category feed in WWR_FEEDS. The descriptions are for scoring in
+    memory only; the agent never saves them (TEXT_NOT_KEPT_HOSTS)."""
     jobs = []
     for url in WWR_FEEDS:
         try:
             resp = request_with_retry(requests.get, url, headers=HEADERS, timeout=FETCH_TIMEOUT, attempts=FETCH_ATTEMPTS)
             resp.raise_for_status()
             jobs.extend(_parse_rss(resp.text, "We Work Remotely", "wwr"))
+        except RateLimited as e:
+            print(f"[warn] We Work Remotely feeds stopped: {e}", file=sys.stderr)
+            break   # the other category feeds are on the same site
         except (requests.RequestException, ET.ParseError, ValueError) as e:
             print(f"[warn] We Work Remotely feed failed ({url}): {e}", file=sys.stderr)
     return jobs
@@ -252,14 +292,17 @@ def fetch_working_nomads():
 
 # ---------------------------------------------------------------------------
 
-def fetch_board_feeds():
+def fetch_board_feeds(quick=False):
     """All feed boards, in one list. Order matters to the agent: these come
     after the company boards, so when the same posting arrives from both,
-    the company's own ATS URL wins the Notion row."""
+    the company's own ATS URL wins the Notion row. quick=True (the quick runs
+    during the day) leaves out the feeds in ONCE_A_DAY."""
     jobs = []
     # remote.co is not used: it blocks automated readers (bot protection).
     for name, fn in (("We Work Remotely", fetch_weworkremotely), ("Himalayas", fetch_himalayas),
                      ("Working Nomads", fetch_working_nomads)):
+        if quick and name in ONCE_A_DAY:
+            continue
         batch = fn()
         print(f"  feed {name}: {len(batch)} postings", file=sys.stderr)
         jobs.extend(batch)

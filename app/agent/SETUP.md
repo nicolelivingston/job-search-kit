@@ -10,7 +10,7 @@ wizard writes their settings and installs the schedule.
   - `criteria.json`: title keywords, reject lists, pay floor and target, hard
     Skip rules, domain scores, company tiers, level rules, freshness bands
   - `companies.json`: target company job boards (Greenhouse, Lever, Ashby,
-    Workday, custom sites)
+    SmartRecruiters, Workable, custom sites)
   - `app.json`: `"tracker": "local"` (built-in tracker, the default) or
     `"notion"`, and the run `"schedule"`
   - `paths.json`: the evidence bank folder, bank file name, and data folder
@@ -25,6 +25,10 @@ wizard writes their settings and installs the schedule.
 1. Fetches postings from the user's company boards (`ats_tools.py`), the remote
    job feeds (`board_feeds.py`), Remotive, and RemoteOK. The LinkedIn alert
    reader (`linkedin_alerts.py`) is off unless an email account is set up.
+   Remotive, Himalayas, and We Work Remotely are read by full runs only
+   (`board_feeds.ONCE_A_DAY`), a site that answers 429 is asked nothing more
+   in that run, and a We Work Remotely posting keeps its link, not its text
+   (see SOURCES.md).
 2. Filters and scores each posting (`fit_scoring.py`): hard rules quote the
    rule they broke; the score is 0 to 100 from the user's keyword groups,
    domain, level, pay, company, and freshness; the required section is read
@@ -44,6 +48,8 @@ wizard writes their settings and installs the schedule.
 `python3 app/schedule.py install` registers the 8am full run and the daytime
 quick runs (Task Scheduler on Windows, launchd on macOS). A computer that was
 asleep runs the job when it wakes. `show` prints the plan; `remove` undoes it.
+Each job site has its own terms (SOURCES.md), so keep to the default number
+of runs.
 
 ## By hand
 - One run: `python3 app/agent/job_search_agent.py` (add `--quick` for a quick run)

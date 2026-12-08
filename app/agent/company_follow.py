@@ -15,7 +15,8 @@ How a board is confirmed (a guessed address can be another company's board):
   2. the same role is on the board under an address guessed from the company's
      name (the same title at a same-named company is the proof).
 A board that exists but doesn't list the role is never followed on a guess.
-Workday is never followed here: it is opt-in per company (SOURCES.md).
+Workday and Rippling boards are never followed here: the kit never reads
+them (SOURCES.md).
 
 What is kept, in found_boards.json in the data folder (never in the user's
 settings, which stay the user's own answers):
@@ -134,8 +135,12 @@ def enqueue(matches, today=None, data=None):
     return added
 
 
+LOOK_AGAIN = "look again"   # find_board: a board was on hold for a 429, so the lookup waits for a later run
+
+
 def find_board(company, title, url="", cache=None, today=None, fetch=None):
-    """-> (platform, slug, how) for a board that is this company's, else None.
+    """-> (platform, slug, how) for a board that is this company's, else None,
+    or LOOK_AGAIN when a board asked the kit to slow down during the lookup.
     `fetch(platform, slug) -> jobs` is lead_resolver.fetch_board unless a test
     passes its own; `cache` is the board lookup cache (mutated)."""
     today = today or date.today()
@@ -168,6 +173,10 @@ def find_board(company, title, url="", cache=None, today=None, fetch=None):
                 return platform, slug, HOW_ROLE
             # A live board under this address without the role could be another
             # company's; keep looking and never follow it on a guess.
+    if ats_tools.board_host_held():
+        # A board asked the kit to slow down (HTTP 429), so an empty answer may
+        # only mean it was skipped: no miss is remembered, and the company waits.
+        return LOOK_AGAIN
     cache[key] = {"platform": None, "slug": None, "name": company, "checked": today.isoformat()}
     return None
 
@@ -196,6 +205,9 @@ def process_queue(today=None, limit=None, fetch=None, cache=None):
             continue
         looked += 1
         hit = find_board(q["company"], q.get("title", ""), q.get("url", ""), cache=cache, today=today, fetch=fetch)
+        if hit is LOOK_AGAIN:
+            left.append(q)   # stays queued for the next full run
+            continue
         if not hit:
             continue   # no board found; the miss is cached and retried when the company turns up again later
         platform, slug, how = hit

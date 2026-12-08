@@ -200,8 +200,10 @@ Version notes
         (agent_tests/test_scoring_v46.py).
 """
 
+import contextlib
 import html
 import re
+import threading
 from datetime import date, datetime, timedelta
 
 RUBRIC_VERSION = "v4.6"
@@ -260,6 +262,40 @@ def _snippet(text, m, width=70):
     a = max(0, m.start() - width)
     b = min(len(text), m.end() + width)
     return ("..." if a else "") + text[a:b].strip() + ("..." if b < len(text) else "")
+
+
+# Quoting the posting. A reason quotes the posting's own words where that
+# helps the user check it. A posting from a site whose text the kit never
+# keeps (We Work Remotely; board_feeds.TEXT_NOT_KEPT_HOSTS and SOURCES.md) is
+# scored inside `with quoting(False):`, which gives the same reasons with no
+# words from the posting in them, so nothing saved from the score holds its text.
+_QUOTING = threading.local()
+
+
+@contextlib.contextmanager
+def quoting(on=True):
+    """Turn quoting from the posting on or off for the scoring inside the block."""
+    before = getattr(_QUOTING, "on", True)
+    _QUOTING.on = bool(on)
+    try:
+        yield
+    finally:
+        _QUOTING.on = before
+
+
+def quoting_on():
+    return getattr(_QUOTING, "on", True)
+
+
+def _quote(text, m, width=70):
+    """The posting's words around m, in double quotes; with quoting off, a
+    pointer to the posting instead."""
+    return f"\"{_snippet(text, m, width)}\"" if quoting_on() else "(see the posting)"
+
+
+def _aside(text, m, width=70):
+    """ ('the posting's words around m') after a label; nothing with quoting off."""
+    return f" ('{_snippet(text, m, width)}')" if quoting_on() else ""
 
 
 REQUIREMENT_WORDS = _rx("required", "requirement", "must have", "must", "minimum", "qualifications",
@@ -559,9 +595,9 @@ def office_check(body, location="", remote_hint=False):
     onsite = ONSITE_RE.search(body)
     if onsite:
         if not ONSITE_OK:
-            return "skip", f"Fully onsite and you want remote or hybrid: \"{_snippet(body, onsite, 50)}\""
+            return "skip", f"Fully onsite and you want remote or hybrid: {_quote(body, onsite, 50)}"
         if not in_area:
-            return "skip", f"Onsite outside your commute area: \"{_snippet(body, onsite, 50)}\""
+            return "skip", f"Onsite outside your commute area: {_quote(body, onsite, 50)}"
         return None, None
     hybrid = HYBRID_WORDS.search(body)
     if not hybrid:
@@ -569,7 +605,7 @@ def office_check(body, location="", remote_hint=False):
     if not in_area:
         if COMMUTE_RE is None:
             return "ask", "Hybrid; add your commute area in setup to judge the office location"
-        return "skip", f"Hybrid office outside your commute area: \"{_snippet(body, hybrid, 50)}\""
+        return "skip", f"Hybrid office outside your commute area: {_quote(body, hybrid, 50)}"
     d = DAYS_RE.search(body)
     if d and MAX_OFFICE_DAYS is not None:
         n = int(_NUM.get(d.group(1).lower(), d.group(1)))
@@ -703,16 +739,16 @@ def hard_screen(title, text, salary_min=None, company=None, remote_hint=False, c
             # candidate choose. Ask instead of skip when remote is offered in
             # the same breath.
             if re.search(r"\b(or|optional|if you prefer|choose|flexib)\w*\b", win, re.I) and re.search(r"remote", win, re.I):
-                worst("ask"); reasons.append(f"{label}? wording: \"{_snippet(body, m, 60)}\"")
+                worst("ask"); reasons.append(f"{label}? wording: {_quote(body, m, 60)}")
                 continue
             # Boilerplate about OTHER teams ("roles in our GTM team are hired
             # for in-person hybrid") says nothing about this role. Ask.
             if re.search(r"\b(gtm|sales|some roles|certain roles|other roles|roles in our|"
                          r"some teams|certain teams|depending on (the )?(role|team))\b", win, re.I):
-                worst("ask"); reasons.append(f"Hybrid mentioned for other teams; confirm this role: \"{_snippet(body, m, 60)}\"")
+                worst("ask"); reasons.append(f"Hybrid mentioned for other teams; confirm this role: {_quote(body, m, 60)}")
                 continue
         worst(action)
-        reasons.append(f"{label}: \"{_snippet(body, m, 60)}\"")
+        reasons.append(f"{label}: {_quote(body, m, 60)}")
 
     gm = (EXCLUDED_COMPANIES.search(company_name or "") or EXCLUDED_INDUSTRY_RE.search(t)
           or (search_work_words if eeo_aware else search_outside_eeo)(EXCLUDED_INDUSTRY_RE, body, eeo))
@@ -876,7 +912,7 @@ def industry_minimums(text, req_spans=None):
         if sent_key in seen:
             continue
         seen.add(sent_key)
-        out.append(f"{OUT_OF_DOMAIN_LABEL}: {m.group(0)} ('{_snippet(text, m, 50)}')")
+        out.append(f"{OUT_OF_DOMAIN_LABEL}: {m.group(0)}{_aside(text, m, 50)}")
     return out
 
 
@@ -912,12 +948,12 @@ def missing_minimums(text, req_spans=None):
         # any mention counts (v3.7), not just the first
         for m in rx.finditer(text):
             if _near_requirement(text, m, req_spans=req_spans):
-                out.append(f"{label} ('{_snippet(text, m, 50)}')")
+                out.append(f"{label}{_aside(text, m, 50)}")
                 break
     for label, rx in REQUIRED_BLOCK_FAMILIES:
         for m in rx.finditer(text):
             if _in_spans(m, req_spans):
-                out.append(f"{label} ('{_snippet(text, m, 50)}')")
+                out.append(f"{label}{_aside(text, m, 50)}")
                 break
     out += industry_minimums(text, req_spans)
     return out
@@ -1114,7 +1150,10 @@ def required_coverage(text, req_spans=None):
 def coverage_note(cov):
     if not cov["unvouched"]:
         return ""
-    quoted = "; ".join("'" + u[:90].rstrip(" .") + ("...'" if len(u) > 90 else "'") for u in cov["unvouched"][:4])
+    if quoting_on():
+        quoted = "; ".join("'" + u[:90].rstrip(" .") + ("...'" if len(u) > 90 else "'") for u in cov["unvouched"][:4])
+    else:
+        quoted = "see the posting for the items"
     head = f"Required items your Evidence Bank can't vouch for ({len(cov['unvouched'])} of {cov['items']})"
     if cov["cap"] == MIN_CAP_TWO:
         head += f", capped at {MIN_CAP_TWO} (Poor fit)"

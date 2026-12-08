@@ -39,14 +39,14 @@ import sys as _ks_sys, os as _ks_os
 _ks_sys.path.insert(0, _ks_os.path.dirname(_ks_os.path.dirname(_ks_os.path.abspath(__file__))))
 from kit_settings import data_dir as _ks_data_dir  # agent state lives in the data folder
 
-from ats_tools import CONFIRMED_COMPANIES, FETCHERS, STATIC_PATTERNS, workday_params_from_url
+from ats_tools import CONFIRMED_COMPANIES, FETCHERS, STATIC_PATTERNS, board_read, board_host_held
 
 CANDIDATE_RESULTS_FILE = _ks_data_dir() / "candidate_results.json"
 BOARD_CACHE_FILE = _ks_data_dir() / "board_lookup_cache.json"
 MISS_RETRY_DAYS = 14
 # Platforms whose board is found by guessing the company's address (one cheap
-# call each). Workday can't be guessed (its instance and board name vary), so a
-# Workday board comes only from a link the kit already holds.
+# call each). Boards the kit never reads (ats_tools.NEVER_READ: Workday and
+# Rippling) are never looked up or asked.
 PROBE_PLATFORMS = ("greenhouse", "ashby", "lever", "smartrecruiters")
 
 BOARD_STAMP = "Board lookup"          # Notes stamp prefix the agent and the refresh filter on
@@ -257,16 +257,12 @@ def company_slug_guesses(name, website=None):
 
 def board_from_url(url):
     """(platform, slug) from a board or posting URL on greenhouse / lever /
-    ashby / smartrecruiters, or ('workday', params dict) for a Workday URL;
-    None for anything else. A Workday board is still read only when the user
-    turned it on for that company (fetch_board checks)."""
+    ashby / smartrecruiters; None for anything else (a Workday link included:
+    the kit never reads Workday boards)."""
     for platform in PROBE_PLATFORMS:
         m = re.search(STATIC_PATTERNS[platform], url or "")
         if m:
             return platform, m.group(1)
-    params = workday_params_from_url(url)
-    if params:
-        return "workday", params
     return None
 
 
@@ -297,11 +293,9 @@ def fetch_board(platform, slug):
     key = (platform, json.dumps(slug, sort_keys=True) if isinstance(slug, dict) else slug)
     if key in _RUN_CACHE:
         return _RUN_CACHE[key]
-    if platform == "workday":
-        from ats_tools import workday_allowed
-        if not workday_allowed(slug):   # opt-in per company only (SOURCES.md)
-            _RUN_CACHE[key] = []
-            return []
+    if not board_read(platform):   # a board the kit never reads, or one with no reader (SOURCES.md)
+        _RUN_CACHE[key] = []
+        return []
     try:
         jobs = FETCHERS[platform](slug) or []
     except Exception:
@@ -479,7 +473,10 @@ def resolve(company, title, index=None, job_board_url=None, website=None, today=
                 return result
             # A live board under this slug with no such role: could be the
             # wrong company entirely, so keep probing other guesses.
-    cache[key] = {"platform": None, "slug": None, "name": company, "checked": today.isoformat()}
+    if not board_host_held():
+        # Not remembered while a board asked the kit to slow down (HTTP 429):
+        # an empty answer may only mean the board was skipped this run.
+        cache[key] = {"platform": None, "slug": None, "name": company, "checked": today.isoformat()}
     result.update(status="no_board",
                   note=f"{BOARD_STAMP}: none found {today} (no greenhouse/ashby/lever/smartrecruiters board under "
                        f"{', '.join(company_slug_guesses(company, website))}).")

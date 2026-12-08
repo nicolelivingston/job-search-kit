@@ -160,6 +160,9 @@ def fetch_posting(url, out, fetch=None):
     apps = root / "Applications"
     if apps not in dest.parents or dest.suffix.lower() != ".md":
         return {"ok": False, "message": f"the posting file must be a .md file under {apps}"}
+    site = wizard.no_fetch_site(url)
+    if site:   # never opened by the kit, not even once (SOURCES.md)
+        return {"ok": False, "message": f"the kit doesn't open {site} links; ask the user to paste the posting text"}
     a = wizard.agent()
     try:
         text = a["jsa"].clean_posting_text((fetch or wizard.safe_fetch)(url))

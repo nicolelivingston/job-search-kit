@@ -225,8 +225,8 @@ class AddingACompany(unittest.TestCase):
         self.assertEqual(r["board"]["platform"], "lever")
 
     def test_every_platform_a_page_can_point_at_is_read_or_named(self):
-        unread = sorted(p for p in ats_tools.STATIC_PATTERNS if p not in ats_tools.FETCHERS)
-        self.assertEqual(unread, ["recruitee"])   # a new pattern needs a reader, or it is checked by hand as above
+        unread = sorted(p for p in ats_tools.STATIC_PATTERNS if not ats_tools.board_read(p))
+        self.assertEqual(unread, ["recruitee", "workday"])   # a new pattern needs a reader, or it is checked by hand as above
 
 
 START = date(2026, 11, 1)
