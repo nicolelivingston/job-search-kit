@@ -175,7 +175,7 @@ def check_rows(open_rows, applied_rows, closed_today, today, fetched_keys=None, 
     #    eight characters, so a shortened id didn't say which row to close)
     groups = {}
     for r in open_rows:
-        groups.setdefault((r["company"].lower(), jsa.norm_title(r["role"])), []).append(r)
+        groups.setdefault((jsa.company_key(r["company"]), jsa.norm_title(r["role"])), []).append(r)
     for rows in groups.values():
         if len(rows) > 1:
             rows = sorted(rows, key=lambda r: (r.get("created_at") or r.get("created") or "", r["id"] or ""))
@@ -198,6 +198,16 @@ def check_rows(open_rows, applied_rows, closed_today, today, fetched_keys=None, 
         #    stays; the breakdown of such a row carries "- stale N after caps")
         if r["verdict"] == "Strong fit" and r["tier"] != TIER_A and "- stale " not in (r["breakdown"] or ""):
             out.append((F, f"Strong fit on a {r['tier'] or 'no-tier'} row with no age deduction: {_name(r)}"))
+        # 4b. a Poor fit row reads MIN_CAP_TWO or lower at Tier C. The full run
+        #     sets such a row (jsa.cap_poor_fit_rows), so this fires only when
+        #     that pass did not reach it.
+        if r["verdict"] == "Poor fit":
+            too_high = r["score"] is not None and r["score"] > fit_scoring.MIN_CAP_TWO / 10
+            if too_high or (r["tier"] and r["tier"] != TIER_C):
+                reads = (f"{r['score']}/10" if r["score"] is not None else "no score") + \
+                    (f" at Tier {r['tier'][:1]}" if r["tier"] else "")
+                out.append((W, f"Poor fit but {reads}: {_name(r)} (a Poor fit row reads "
+                               f"{fit_scoring.MIN_CAP_TWO / 10} or lower at Tier C; the full run sets it)"))
         # 5. v2.7: no posted pay means the lowest tier (Applying rows are raised to A on purpose).
         #    A blank Pay Basis reads the same as "Not posted": above Tier C it
         #    fails; on a Tier C row the tier is already right, so it is a WARN.
@@ -284,6 +294,19 @@ ZERO_OK_DAYS = int(_S("invariants.ZERO_OK_DAYS", default=30))          # how lon
 _RUN_HEADER_RE = re.compile(r"^=== (?:Quick run|Run) started (\d{4}-\d{2}-\d{2})T", re.M)
 _BOARD_COUNT_RE = re.compile(r"^  ([^:\n\[]+): (\d+) postings$", re.M)
 _BOARD_FAIL_RE = re.compile(r"^\s*\[warn\] ([^:\n]+?) failed: ", re.M)
+_BOARD_NOT_FOUND_RE = re.compile(r"^\s*\[warn\] ([^:\n]+?) failed: (?:404|410) Client Error", re.M)
+
+
+def boards_not_found_today(log_text, today):
+    """Names of boards that answered 404 or 410 in a run started today."""
+    names = set()
+    headers = list(_RUN_HEADER_RE.finditer(log_text))
+    for i, h in enumerate(headers):
+        if h.group(1) != today.isoformat():
+            continue
+        end = headers[i + 1].start() if i + 1 < len(headers) else len(log_text)
+        names.update(n.strip() for n in _BOARD_NOT_FOUND_RE.findall(log_text[h.end():end]))
+    return names
 
 
 def board_timelines(log_text, names):
@@ -332,6 +355,7 @@ def board_health(log_text, today, boards):
     F, W = "FAIL", "WARN"
     out = []
     timelines = board_timelines(log_text, [b["name"] for b in boards])
+    not_found = boards_not_found_today(log_text, today)
     for b in boards:
         name = b["name"]
         obs = timelines.get(name)
@@ -358,6 +382,17 @@ def board_health(log_text, today, boards):
         last_answer = answered[-1] if answered else first_day
         if recent and all(s is None for s in recent) and (today - last_answer).days >= BOARD_DARK_DAYS:
             out.append((F, f"board has failed on every run for {(today - last_answer).days} days: {name}"))
+            continue
+        # A board that was listing postings and answers 404 or 410 on every
+        # run today has most likely closed or moved, so say so the same day
+        # instead of waiting for the FAIL above. A timeout or a server error
+        # is a hiccup and still waits for that FAIL.
+        todays = [s for d, s in obs if d == today]
+        if positives and todays and all(s is None for s in todays) and name in not_found:
+            last_pos, last_count = positives[-1]
+            out.append((W, f"board answered \"not found\" (404 or 410) on every run today (it listed {last_count} "
+                           f"postings on {last_pos.isoformat()}); it has likely closed or moved, so check the "
+                           f"company's careers page: {name}"))
             continue
         if positives:
             last_pos = positives[-1][0]

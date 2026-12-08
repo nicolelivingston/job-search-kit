@@ -8,6 +8,10 @@ Plain-words notes for each release, newest first. A kit that's already installed
 **New**
 - **Workable boards.** A company whose jobs are on Workable can be followed like the others. Add it in setup or on the Companies page with its careers page or board link, and the daily check reads its board every day.
 - **Pay from Ashby and Lever boards.** When a company posts a salary range in its board's own pay field, the kit reads it, so those postings stop showing pay as "Not posted". A row already in your tracker gets its pay on the next full run and is scored again in that run.
+- **The computer stays awake while a run works (Mac).** A run asks macOS to hold off sleep until it ends, for 20 minutes at most, and gives the request back when it's done. A run that a sleeping laptop stretched over hours used to stop partway. `agent.KEEP_AWAKE_MINUTES` sets the limit, and 0 turns it off.
+- **A warning when the full run keeps not finishing.** If two days go by with no full run that ended cleanly, the kit tells you once and the digest says so until one does.
+- **Rows that turn Strong fit in a rescore are in the digest.** A row already in your tracker that a rescore turns Strong fit gets its own section at the top of the day's digest.
+- **A firm line for years asked (optional).** Set `fit_scoring.YEARS_FIRM_OVER` to a number of years, and a posting that asks for that many years or more over what you can claim is Poor fit (left open) instead of one missed requirement.
 - **Each job site's terms, in one place.** SOURCES.md says what each site's terms say, with the date they were read, and how the kit follows them. Setup's How it runs step and the README remind you of your part: don't schedule more runs than the defaults, don't share or republish the listings, and don't add sites that ask not to be read by tool.
 
 **Changed**
@@ -16,14 +20,21 @@ Plain-words notes for each release, newest first. A kit that's already installed
 - **A site that says "too many requests" is left alone until the next run.** The run log says so in one line. With Notion as your tracker, a "too many requests" answer from Notion is waited out for as long as Notion asks, and then the change is tried again.
 - **Workday boards are no longer read.** Workday's terms bar robots and data mining on its sites and its APIs, and a company's Workday job board loads its jobs from those APIs, so the kit stops reading them, even ones you turned on. A company on Workday is one to check by hand, and its open rows stay as they are. Links to LinkedIn and Workday are never opened either: when you add one of those postings, paste its text too.
 - **Stretch rows follow where you said you'd work.** If you turned on stretch rows (`fit_scoring.STRETCH`) and you accept hybrid or onsite work, those postings now count without a second switch. For a remote-only search nothing changes, and if you set `remote_only` yourself, it stays as you set it.
+- **The day's full run is made up the same day.** When the scheduled full run slept, was skipped, or stopped partway, the first run after the following hour runs as the full run, so the day's rescoring and stale close don't wait for the next morning. A full run that stopped partway no longer counts as the day's full run.
 
 **Fixed**
+- **A years range counts from its low end.** "7-10 years" asks for 7, not 10, so a range no longer reads as a requirement you miss (fit scoring 4.6; open postings are rescored on the first full run).
+- **A company nobody has researched scores as unresearched.** A company row the kit made on arrival, with nothing filled in yet, scored a few points more than no row at all. Both score the same now and say "no company research yet".
+- **A Poor fit row reads Poor fit.** An open row marked Poor fit (by the kit or by the daily refresh) is set to 4.9 and Tier C on every full run, so it no longer sorts with the good fits. The verdict and your notes are left as they are.
+- **One row per role from We Work Remotely.** Some of its items name a company as "<Company> Job Board". That copy became a second row beside the company's own; the name is read as the company now.
+- **A LinkedIn alert with a long title keeps its company.** When a title wrapped onto a second line, the second half was read as the company and the company as the location, so the role was left out.
 - **A travel statistic is no longer read as a travel requirement.** A line such as "60% of our customers are travelers" or "travel bookings grew 40%" could leave a posting out as if the job needed that much travel. Now a percent counts only when the posting words it as travel you'd do ("travel up to 25%", "10-15% travel"), and a range counts as its high end (fit scoring 4.5; open postings are rescored on the first full run).
 - **"Remote" somewhere else is no longer shown as remote for you.** A posting listed as "Brazil - Remote" or "Remote (Poland)" is left out unless that place is one of yours, and a posting that lists several places ("Remote, United Kingdom; Remote, United States") is kept when one of them is. The places you work from are still yours to set (`agent.US_LOCATION_KEYWORDS` in SETTINGS.md).
 - **The whole Lever posting is read.** Lever postings were scored on their opening paragraphs only, so their requirements and pay were missed. The lists and the closing section are read now, and rows already in your tracker catch up on the next full run.
 - **A job board the kit can't read no longer fails every day.** A company whose careers page points at a kind of board the kit has no reader for is added as one to check by hand. Before, it was added as a board, failed on every run, and raised a notification after three days.
 
 **Behind the scenes**
+- A company board that was listing postings and answers "not found" on every run of the day is named in the run report the same day, instead of after three days.
 - The run report's "not verified" note follows the same rule as the check that closes old postings, so rows from job sites and LinkedIn links are no longer named.
 - A Tier C row is named for research spend only when it was screened on or after the day it dropped to Tier C.
 - A run that slept and lost its turn to a newer run no longer runs the end-of-run checks against its old fetch.

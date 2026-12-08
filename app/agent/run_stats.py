@@ -47,6 +47,8 @@ class _Stats:
         self.reset()
 
     def reset(self):
+        if not hasattr(self, "run_facts"):
+            self.run_facts = {}     # set by main() before the run starts; reset() keeps it (kept_awake)
         self.started = time.time()
         self.calls = Counter()      # notion:query, notion:page_read, notion:page_create, notion:page_patch, notion:schema, board, feed, other
         self.stages = {}            # name -> seconds
@@ -137,7 +139,7 @@ class _Stats:
         rec = {"ts": datetime.now().isoformat(timespec="seconds"), "run": run_kind,
                "seconds": round(time.time() - self.started, 1), "dry_run": DRY_RUN,
                "calls": dict(self.calls), "stages": self.stages,
-               "violations": self.violations, **self.extra}
+               "violations": self.violations, **self.run_facts, **self.extra}
         try:
             with STATS_FILE.open("a") as f:
                 f.write(json.dumps(rec) + "\n")

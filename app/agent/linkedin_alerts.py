@@ -72,7 +72,10 @@ LOOKBACK_DAYS = int(os.environ.get("LINKEDIN_ALERT_DAYS", "3"))
 VIEW_RE = re.compile(r"View job:\s*(https?://www\.linkedin\.com/(?:comm/)?jobs/view/(\d{6,}))", re.I)
 BADGE_RE = re.compile(r"^(\d[\d,]*\s+(school|company)\s+alum\w*|this company is actively hiring|fast growing|"
                       r"actively recruiting|be an early applicant|\d+\s+connections?.*|promoted|"
-                      r"\d+\s+applicants?.*|easy apply|your (profile|skills) match.*|see who you know.*)$", re.I)
+                      r"\d+\s+applicants?.*|easy apply|apply with resume.*|your (profile|skills) match.*|see who you know.*)$", re.I)
+# What a card's location line looks like: "United States", "Austin, TX",
+# "Greater Chicago Area", "Remote", "(Hybrid)".
+PLACE_RE = re.compile(r"united states|\bremote\b|,\s*[A-Z]{2}$|\b(area|metroplex)$|\((hybrid|on-site)\)$", re.I)
 SEPARATOR_RE = re.compile(r"\n-{10,}\n")
 
 
@@ -103,6 +106,13 @@ def parse_alert_text(text, email_date=None):
             continue
         title, company = lines[0], lines[1]
         location = lines[2] if len(lines) >= 3 else ""
+        # A long title wraps onto a second line, which pushes the company and
+        # the location down one ("Product Manager, Orchard Scheduling Tools" / "Remote
+        # - US or EU" / "<company>" / "United States" read the wrapped half of
+        # the title as the company). Only when the fourth line is a place and
+        # the third is not, so an unknown badge never shifts a card.
+        if len(lines) >= 4 and PLACE_RE.search(lines[3]) and not PLACE_RE.search(lines[2]):
+            company, location = lines[2], lines[3]
         jobs.append({
             "source": "LinkedIn",
             "id": f"linkedin-{job_id}",

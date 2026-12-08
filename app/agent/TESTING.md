@@ -58,6 +58,18 @@ Add one whenever a bug shows a rule the system was quietly assuming.
   seconds, counted from its own start, with the shared timeout on every fetch.
 - A day's worth of missed scheduled runs is reported once, by the next run.
 - The digest covers the whole day: every run adds to it.
+- A full run that lost its lock is not the day's full run, and a quick run
+  after the hour following the scheduled full run becomes the full run on a
+  day none has finished. Two days with no clean full run is one alert.
+- A run on a Mac asks to stay awake and gives the request and the lock back
+  whatever happens (`agent_tests/test_run_upkeep.py`; `run_all.py` runs every
+  file with `KEEP_AWAKE_MINUTES=0`).
+- An open Poor fit row reads 4.9 or lower at Tier C after every full run; the
+  invariants warn on one that doesn't.
+- A board that was listing postings and answers 404 or 410 on every run of
+  the day is a WARN the same day.
+- Fit scoring 4.6: a years range counts from its low end, the optional firm
+  years line, and an unresearched company row (`agent_tests/test_scoring_v46.py`).
 
 ## Tracker discipline for chat sessions
 - Orient from `tracker_snapshot.md` in the data folder, which is rewritten

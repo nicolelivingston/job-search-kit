@@ -124,6 +124,16 @@ from kit_settings import setting as _S  # personal settings live in the settings
 WWR_FEEDS = _S("board_feeds.WWR_FEEDS")
 
 
+# We Work Remotely titles some companies' items "<Company> Job Board: <role>".
+# Without this, the feed copy became a second row beside the company's own
+# row because the names differed.
+_JOB_BOARD_TAIL_RE = re.compile(r"\s+job\s+board\s*$", re.I)
+
+
+def feed_company(name):
+    return _JOB_BOARD_TAIL_RE.sub("", name or "").strip()
+
+
 def _parse_rss(xml_text, source, id_prefix):
     jobs = []
     # Feeds come from the internet. A real RSS feed never needs a DOCTYPE or
@@ -138,6 +148,7 @@ def _parse_rss(xml_text, source, id_prefix):
         company, title = "", raw_title
         if ": " in raw_title:
             company, title = raw_title.split(": ", 1)
+            company = feed_company(company)
         link = get("link") or get("guid")
         region = get("region") or get("location") or ""
         # Category tags often carry the location too ("Anywhere in the World").
