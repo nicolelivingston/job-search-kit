@@ -15,7 +15,8 @@ Times come from settings/app.json:
 A third task runs the updater once a day (it installs only releases signed
 with the maintainer's key), unless "auto_update" is false in app.json.
 The full run fetches, scores, rescores the tracker, and closes stale
-postings; quick runs only fetch and write new postings.
+postings; quick runs only fetch and write new postings, and they skip the job
+sites that ask to be read once a day (SOURCES.md).
 Output goes to <data folder>/agent.log.
 """
 import os

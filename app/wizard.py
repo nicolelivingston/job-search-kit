@@ -388,15 +388,23 @@ def tracker_add(body, fetch=None):
     head = text[:400].lower()
     remote = bool(fs.POSTING_REMOTE_RE.search(text)
                   or any(kw in head for kw in (jsa.REMOTE_KEYWORDS or [])))
-    result = fs.score_posting(title, text, salary_min=salary, company_name=company, today=date.today(),
-                              remote_hint=remote)
+    # A site whose text the kit never keeps (We Work Remotely; SOURCES.md): the
+    # text is scored here and the row keeps the link, not the text.
+    no_text = bool(url) and jsa.text_not_kept(url)
+    with fs.quoting(not no_text):
+        result = fs.score_posting(title, text, salary_min=salary, company_name=company, today=date.today(),
+                                  remote_hint=remote)
     props = {"Role": {"title": [{"text": {"content": title}}]},
              "Company": {"rich_text": [{"text": {"content": company}}]},
              "Status": {"status": {"name": "Closed" if result.get("hard_skip") else "Interested"}},
              "Source": {"select": {"name": "Added by you"}},
              "Notes": {"rich_text": [{"text": {"content": "Added by you (tracker page or the Claude plugin)."}}]},
-             "Posting Snapshot": {"rich_text": [{"text": {"content": text[:1900]}}]},
              **jsa.scoring_properties(result)}
+    if no_text:
+        props["Score Breakdown"]["rich_text"][0]["text"]["content"] = (
+            f"{jsa.TEXT_NOT_KEPT_TAG} {jsa.TEXT_NOT_KEPT_NOTE} " + props["Score Breakdown"]["rich_text"][0]["text"]["content"])[:1900]
+    else:
+        props["Posting Snapshot"] = {"rich_text": [{"text": {"content": text[:1900]}}]}
     if url:
         props["Job Posting"] = {"url": url}
     if salary:
