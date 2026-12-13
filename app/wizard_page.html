@@ -572,7 +572,7 @@ function drawTracker() {
   const runLine = lr.ts ? `Last successful check: ${esc(new Date(lr.ts).toLocaleString(undefined, {month:"short", day:"numeric", hour:"numeric", minute:"2-digit"}))} (${lr.run === "quick" ? "quick check" : "daily run"}).${newLine}` : `No check has finished yet. The first daily run happens at the time you set in My search profile.`;
   const runBanner = lr.stale ? `<div class="note banner"><b>No successful check in over a day and a half.</b> The computer may have been off or asleep at run time, or the run hit a problem. If this stays, send an error report from the Help page.</div>` : "";
   const KEYS = [["role","Role",r=>String(r.Role||"").toLowerCase()],["company","Company",r=>String(r.Company||"").toLowerCase()],
-    ["status","Status",r=>STATUS_ORDER.indexOf(r.Status)],["fit","Fit",r=>[FIT_ORDER.indexOf(labelOf(r)) < 0 ? 9 : FIT_ORDER.indexOf(labelOf(r)), -(fit100(r) ?? -1)]],["pay","Base pay",r=>-(Number(r["Base Salary"])||0)],
+    ["status","Status",r=>STATUS_ORDER.indexOf(r.Status)],["fit","Fit",r=>[FIT_ORDER.indexOf(labelOf(r)) < 0 ? 9 : FIT_ORDER.indexOf(labelOf(r)), -(fit100(r) ?? -1), -(Number(r["Uncapped Score"]) || 0)]],["pay","Base pay",r=>-(Number(r["Base Salary"])||0)],
     ["work","Work",r=>WORK_ORDER.indexOf(workOf(r))],["posted","Posted",r=>{ const d = String(r["Posted Date"]||r.created||""); return d ? -Date.parse(d.slice(0,10)) : 0; }],
     ["coVerdict","Company verdict",r=>Object.keys(CO_VERDICT_COLOR).indexOf((coFor(r)||{}).verdict || "Not reviewed yet")],
     ["glassdoor","Glassdoor",r=>-((coFor(r)||{}).glassdoor ?? -1)]];
@@ -848,7 +848,7 @@ function renderHelp() {
     ["Role","The job title from the posting. Click it to open the posting on the company's site so you can apply. A <b>New</b> tag means the daily check added it and you haven't opened it yet."],
     ["Company","Who's hiring. The <b>i</b> button shows everything in the company's research."],
     ["Status",`Where it stands, grouped three ways.<span style="display:block;margin-top:6px"><b>To Do:</b> Interested (new postings start here, and anything worth a look) and Drafting Resume.</span><span style="display:block"><b>In Progress:</b> Applied and Interviewing.</span><span style="display:block"><b>Complete:</b> Offer, Closed (you stopped, or the posting closed), and Rejected.</span>Close anything you're not interested in. Sorting by Status follows this order.`],
-    ["Fit","How well the posting matches your search profile, 0 to 100, from the kit's scoring. The color runs red (not a good match, under 45), orange (lower fit, 45 to 59), yellow (medium fit, 60 to 74), and green (good match, 75 and up). Open the row to see why it scored that way."],
+    ["Fit","How well the posting matches your search profile, 0 to 100, from the kit's scoring. The color runs red (not a good match, under 45), orange (lower fit, 45 to 59), yellow (medium fit, 60 to 74), and green (good match, 75 and up). Open the row to see why it scored that way. Rows with the same fit are sorted by their score before any cap (the Uncapped Score), so the closest of several capped rows comes first."],
     ["Base pay","The lowest base salary the posting lists. \"Not listed\" when it doesn't say."],
     ["Work","Remote, Hybrid, or Onsite, from the posting. Sorting goes from fully remote to fully onsite."],
     ["Posted","When the posting first appeared. Newer postings get more replies, so apply early when you can."],
