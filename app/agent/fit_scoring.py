@@ -198,6 +198,20 @@ Version notes
         unknown) scores as no research: UNRESEARCHED_COMPANY_PTS and "no
         company research yet", not the points its unknown fields add up to
         (agent_tests/test_scoring_v46.py).
+  v4.7  Rows tied at a cap get an order, and one optional pay rule.
+        (1) rank_score: the score before the caps, less any age deduction,
+        is returned with every result and written to the tracker's Uncapped
+        Score column when the tracker has one (the built-in tracker does), so
+        rows that all read 69 under the same cap can be sorted. It is never
+        lower than the score itself. (2) Optional pay under target
+        (fit_scoring.PAY_UNDER_TARGET, off by default): base pay at or over
+        the floor but under the user's target is capped at "cap" (Possible
+        fit at most) unless nothing required is missing and the company's
+        verdict is Pursue. Such a row is not a near miss. With
+        "outside_lane": "hide" and a lane set in fit_scoring.LANE, a row
+        under target that is also outside the lane is Poor fit, capped with
+        the two-miss rows and left open; a company marked Pursue is never
+        hidden this way (agent_tests/test_scoring_v47.py).
 """
 
 import contextlib
@@ -206,7 +220,7 @@ import re
 import threading
 from datetime import date, datetime, timedelta
 
-RUBRIC_VERSION = "v4.6"
+RUBRIC_VERSION = "v4.7"
 
 # Verdicts (v3.3). The agent writes AGENT_VERDICTS on every row;
 # HUMAN_VERDICTS are the user's alone and are never overwritten.
@@ -1390,21 +1404,55 @@ LANE_TEXT_RX = _rx(*_LANE["text_words"]) if _LANE.get("text_words") else None
 LANE_MIN_TEXT_HITS = int(_LANE.get("min_text_hits", 2))
 
 
+LANE_SET = bool(LANE_DOMAINS or LANE_TITLE_RX or LANE_TEXT_RX)
+
+
+def lane_match(title, text, company_domains=None):
+    """Why the posting is in the user's lane, or "" when it isn't or no lane
+    is set. Used by the lane bonus and, in v4.7, by the pay-under-target rule,
+    so a lane can be set without giving it points."""
+    doms = [d for d in (company_domains or []) if d in LANE_DOMAINS]
+    if doms:
+        return f"company is {doms[0]}"
+    if LANE_TITLE_RX and LANE_TITLE_RX.search(title or ""):
+        return f"title names your {LANE_LABEL}"
+    if LANE_TEXT_RX:
+        hits = {m.group(0).lower() for m in LANE_TEXT_RX.finditer(strip_eeo(text or ""))}
+        if len(hits) >= LANE_MIN_TEXT_HITS:
+            return "posting names your " + LANE_LABEL + " (" + ", ".join(sorted(hits)[:3]) + ")"
+    return ""
+
+
 def lane_bonus(title, text, company_domains=None):
     """Returns (points, note) for the user's lane, or (0, "") when no lane is set
     or the posting is outside it."""
     if not LANE_PTS:
         return 0, ""
-    doms = [d for d in (company_domains or []) if d in LANE_DOMAINS]
-    if doms:
-        return LANE_PTS, f"company is {doms[0]}"
-    if LANE_TITLE_RX and LANE_TITLE_RX.search(title or ""):
-        return LANE_PTS, f"title names your {LANE_LABEL}"
-    if LANE_TEXT_RX:
-        hits = {m.group(0).lower() for m in LANE_TEXT_RX.finditer(strip_eeo(text or ""))}
-        if len(hits) >= LANE_MIN_TEXT_HITS:
-            return LANE_PTS, "posting names your " + LANE_LABEL + " (" + ", ".join(sorted(hits)[:3]) + ")"
-    return 0, ""
+    note = lane_match(title, text, company_domains)
+    return (LANE_PTS, note) if note else (0, "")
+
+
+# v4.7: pay under target (off unless the user sets "cap"). Base at or over the
+# floor but under the target is capped at PAY_UNDER_TARGET_CAP unless nothing
+# required is missing and the company's verdict is PAY_UNDER_TARGET_KEEP. With
+# "outside_lane": "hide" and a lane set (LANE), a row under target outside the
+# lane is Poor fit at MIN_CAP_TWO, left open; a company marked
+# PAY_UNDER_TARGET_KEEP is never hidden this way.
+_PAY_UNDER = _S("fit_scoring.PAY_UNDER_TARGET", default={}) or {}
+PAY_UNDER_TARGET_CAP = _PAY_UNDER.get("cap")
+PAY_UNDER_TARGET_HIDE = (_PAY_UNDER.get("outside_lane") or "cap") == "hide"
+PAY_UNDER_TARGET_KEEP = _PAY_UNDER.get("keep_verdict") or "Pursue"
+
+
+def pay_under_target(salary_min, missing, company, lane_note):
+    """(capped, hidden) for the v4.7 pay-under-target rule."""
+    if PAY_UNDER_TARGET_CAP is None or salary_min is None or PAY_TARGET is None:
+        return False, False
+    floor = PAY_HARD_FLOOR if PAY_HARD_FLOOR is not None else 0
+    keep = (company or {}).get("verdict") == PAY_UNDER_TARGET_KEEP
+    capped = floor <= salary_min < PAY_TARGET and (bool(missing) or not keep)
+    hidden = capped and PAY_UNDER_TARGET_HIDE and LANE_SET and not lane_note and not keep
+    return capped, hidden
 
 
 FRESHNESS_BANDS = _S("fit_scoring.FRESHNESS_BANDS")
@@ -1514,6 +1562,9 @@ def score_posting(title, text, salary_min=None, company=None, company_name="",
     one_miss_strong = False
     # v4.6: years this far over what the user can claim are a real miss
     firm_years = years_firm_miss(text, req_spans)
+    # v4.7: optional pay-under-target cap, and the lane it can hide outside of
+    pay_capped, pay_hidden = pay_under_target(salary_min, missing, company,
+                                              lane_match(title, text, company.get("domains")))
     # v4.4: a stretch row is shown, capped under every one-miss row
     stretch = (not firm_years and STRETCH_PAY_MIN is not None and len(missing) == STRETCH_MISSES and hv != "skip"
                and (bool(remote_hint) or not STRETCH_REMOTE_ONLY)
@@ -1528,7 +1579,7 @@ def score_posting(title, text, salary_min=None, company=None, company_name="",
     elif len(missing) >= 2:
         score = min(score, MIN_CAP_TWO)
         min_note = (min_note + " " if min_note else "") + f"Missing {len(missing)} countable minimums, capped at {MIN_CAP_TWO} (recommend against): " + "; ".join(missing) + "."
-    elif len(missing) == 1 and score >= ONE_MISS_STRONG_MIN and not firm_years:
+    elif len(missing) == 1 and score >= ONE_MISS_STRONG_MIN and not firm_years and not pay_capped:
         one_miss_strong = True
         min_note = (min_note + " " if min_note else "") + (
             f"Missing 1 countable minimum, not capped (score {ONE_MISS_STRONG_MIN}+ before the cap): {missing[0]}.")
@@ -1542,6 +1593,20 @@ def score_posting(title, text, salary_min=None, company=None, company_name="",
         min_note = (min_note + " " if min_note else "") + (
             f"{firm_years}+ {YEARS_LABEL} required, {YEARS_CLAIMABLE} claimable: a real miss at "
             f"{YEARS_FIRM_OVER} or more years over, capped at {MIN_CAP_TWO} (Poor fit).")
+    if pay_hidden:
+        score = min(score, MIN_CAP_TWO)
+        score_uncapped = min(score_uncapped, MIN_CAP_TWO)   # never a near miss
+        min_note = (min_note + " " if min_note else "") + (
+            f"Base under {_k(PAY_TARGET)} and outside your {LANE_LABEL}, capped at {MIN_CAP_TWO} (Poor fit).")
+    elif pay_capped:
+        if score > PAY_UNDER_TARGET_CAP:
+            caps_hit.append(f"base under {_k(PAY_TARGET)}")
+        score = min(score, PAY_UNDER_TARGET_CAP)
+        # not a near miss, and it doesn't outrank the other capped rows
+        score_uncapped = min(score_uncapped, PAY_UNDER_TARGET_CAP)
+        min_note = (min_note + " " if min_note else "") + (
+            f"Base under {_k(PAY_TARGET)}, capped at {PAY_UNDER_TARGET_CAP}: a higher score needs nothing "
+            f"required missing and a company marked {PAY_UNDER_TARGET_KEEP}.")
     # v4.0: required items the bank can't vouch for (see required_coverage)
     cov = required_coverage(text, req_spans)
     if cov["cap"] is not None:
@@ -1579,6 +1644,8 @@ def score_posting(title, text, salary_min=None, company=None, company_name="",
             verdict, skip_why = "Poor fit", f"{len(cov['unvouched'])} required items outside your evidence"
         elif not pay_posted:
             verdict, skip_why = "Poor fit", "no base pay posted"
+        elif pay_hidden:
+            verdict, skip_why = "Poor fit", f"base under {_k(PAY_TARGET)}, outside your {LANE_LABEL}"
         elif score < 50:
             verdict, skip_why = "Poor fit", "weak fit"
         elif tier == "A" and hv != "ask":
@@ -1637,6 +1704,9 @@ def score_posting(title, text, salary_min=None, company=None, company_name="",
         "stale_pts": stale_pts, "age_days": age_days,
         "one_miss_strong": one_miss_strong and verdict == "Strong fit",
         "stretch": stretch, "firm_years": firm_years,
+        # v4.7: orders rows tied at a cap (the tracker's Uncapped Score column)
+        "rank_score": score if hard_skip else max(score, min(100, max(0, score_uncapped + stale_pts))),
+        "pay_capped": pay_capped, "pay_hidden": pay_hidden,
         "parts": {"work": work_pts, "gaps": gap_pts, "domain": dom_pts, "level": lvl_pts,
                   "pay": pay_pts, "company": co_pts, "lane": lane_pts},
     }

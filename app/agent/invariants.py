@@ -135,6 +135,7 @@ def agent_user_id():
 
 
 _SCREEN_DATE_RE = re.compile(r"Qualifications screened (\d{4}-\d{2}-\d{2})")
+IN_FLIGHT_STATUSES = ("Applied", "Interviewing")
 
 
 def update_tier_since(open_rows, today, path=None):
@@ -169,6 +170,25 @@ def check_rows(open_rows, applied_rows, closed_today, today, fetched_keys=None, 
     out = []
     F, W = "FAIL", "WARN"
     today_iso = today.isoformat()
+    expiry_start = jsa.expiry_start(today) if jsa.EXPIRE_DAYS else None
+
+    # 14. no refresh screen at a company with an application in flight (Status
+    #     Applied or Interviewing) dated on or after the day the user applied
+    #     there: a refresh that reads the user's open rows skips that company
+    #     while the application is in flight.
+    in_flight = {}
+    for a in applied_rows:
+        if a.get("status") in IN_FLIGHT_STATUSES and a.get("applied"):
+            k = jsa.company_key(a.get("company"))
+            in_flight[k] = min(in_flight.get(k, a["applied"]), a["applied"])
+    for r in open_rows:
+        since = in_flight.get(jsa.company_key(r.get("company")))
+        if not since or r.get("status") in IN_FLIGHT_STATUSES:
+            continue
+        late = [d for d in _SCREEN_DATE_RE.findall(r.get("label") or "") if d >= since]
+        if late:
+            out.append((W, f"screened by the daily refresh on {max(late)} while {r['company']} has an "
+                           f"application in flight (applied {since}): {_name(r)}"))
 
     # 1. one open row per company + title: one line per group, every row id in
     #    full, oldest row first (ids made the same week can share their first
@@ -237,6 +257,14 @@ def check_rows(open_rows, applied_rows, closed_today, today, fetched_keys=None, 
                 out.append((W, f"Applying under 7 with no Override Reason: {_name(r)} ({r['score']}/10)"))
             if r["created"] and jsa._days_since(r["created"], today) > 14 and not r["applied"]:
                 out.append((W, f"Applying older than 14 days, not applied: {_name(r)}"))
+        # 13. with agent.EXPIRE_DAYS on, an undecided row past its expiry
+        #     should be Closed (the run does it). A day's slack, since this
+        #     check runs after the run that closes rows due today.
+        if (expiry_start and r["status"] == "Interested" and r["verdict"] not in fit_scoring.HUMAN_VERDICTS
+                and not (r["label"] and not jsa.MACHINE_LABEL.search(r["label"]))):
+            due = jsa.expiry_date({"created_time": r.get("created_at") or r.get("created") or ""}, expiry_start)
+            if due and (today - due).days >= 1:
+                out.append((W, f"past its {jsa.EXPIRE_DAYS}-day expiry and still open (due {due.isoformat()}): {_name(r)}"))
         # 9. a fetched-board posting not seen for 7+ days should have closed
         if covered_boards and r["url"]:
             scope = jsa._board_scope(r["url"])
@@ -259,6 +287,10 @@ def check_rows(open_rows, applied_rows, closed_today, today, fetched_keys=None, 
     if fetched_keys is not None:
         for r in closed_today:
             if r["verdict"] in ("Poor fit", "Passed") or r["outcome"]:
+                continue
+            # a row that expired (no decision in agent.EXPIRE_DAYS) is closed
+            # while its posting is still live, on purpose
+            if jsa.EXPIRED_LABEL.search(r["label"] or ""):
                 continue
             # only a close the agent made is this bug, not one the user made by hand
             if agent_id and r.get("edited_by") and r["edited_by"] != agent_id:

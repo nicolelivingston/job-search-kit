@@ -368,4 +368,5 @@ SCHEMA = {"applications": (
     "Base Salary", "Remote Status", "Company Profile", "Posting Health", "Role Red Flags",
     "Research Tier", "Score Breakdown", "Fit Evidence", "Domain Tier", "Label Reason",
     "Overall Verdict", "Schedule Intensity", "Pay Basis", "Posted Date", "Posted Date Source",
-    "Last Verified", "Posting Snapshot", "Date Applied", "Outcome Type", "Outcome Date")}
+    "Last Verified", "Posting Snapshot", "Date Applied", "Outcome Type", "Outcome Date",
+    "Uncapped Score")}

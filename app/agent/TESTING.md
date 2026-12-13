@@ -32,11 +32,13 @@ install on a fresh machine) and a beta release. See `RELEASING.md`,
 - Strong fit only on Tier A rows, unless the age deduction took the score under 70 (the tier follows the final score; the label stays)
 - no posted pay means Tier C, except rows the user marked Applying; a blank Pay Basis counts as not posted (WARN on a Tier C row)
 - WARN: a Tier C row screened by the daily refresh on or after the day it went to Tier C (a screen from before the drop is kept on purpose and is not spend; the day each row took its tier is kept in `tier_since.json` in the data folder)
+- WARN: an open row screened by the daily refresh on or after the day the user applied at the same company, while that application is in flight (Applied or Interviewing)
+- WARN: with `agent.EXPIRE_DAYS` on, an undecided row past its expiry that is still open (a day's slack)
 - WARN: no Posted Date two days after the row was created
 - WARN: Applying under 7 with no override reason; Applying older than 14 days with no application
 - WARN: a row on a fetched board not verified in 7 or more days (only boards the stale closer judges: a job site read by feed, or a LinkedIn link, drops older postings while the job is open, so those rows are left alone by both)
 - a row stamped Last Verified today is in today's fetch, unless it is marked Unlisted (off its board's public list, checked by asking the board about that one posting)
-- a row closed today isn't live in today's fetch (with Notion as the tracker, a row the user closed by hand is skipped)
+- a row closed today isn't live in today's fetch (with Notion as the tracker, a row the user closed by hand is skipped; a row that expired is closed while live on purpose)
 - the agent never writes Applying or Passed
 - fetched postings under 60% of the 7-day median
 - WARN: tracker calls over twice the 7-day median
@@ -70,6 +72,13 @@ Add one whenever a bug shows a rule the system was quietly assuming.
   the day is a WARN the same day.
 - Fit scoring 4.6: a years range counts from its low end, the optional firm
   years line, and an unresearched company row (`agent_tests/test_scoring_v46.py`).
+- Fit scoring 4.7: every result carries a rank score (the tracker's Uncapped
+  Score column), and the optional pay-under-target cap and lane rule
+  (`agent_tests/test_scoring_v47.py`).
+- With `agent.EXPIRE_DAYS` on, undecided rows close after that many days and
+  the user's own rows are never touched (`agent_tests/test_expiry.py`).
+- An app named in `app.notifier_app` posts Mac alerts, and a missing or failing
+  app falls back to the kit's own alert (`agent_tests/test_notifier_app.py`).
 
 ## Tracker discipline for chat sessions
 - Orient from `tracker_snapshot.md` in the data folder, which is rewritten
