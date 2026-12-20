@@ -79,6 +79,11 @@ Add one whenever a bug shows a rule the system was quietly assuming.
   the user's own rows are never touched (`agent_tests/test_expiry.py`).
 - An app named in `app.notifier_app` posts Mac alerts, and a missing or failing
   app falls back to the kit's own alert (`agent_tests/test_notifier_app.py`).
+- A row whose copy named no place ("Remote - Anywhere"), when another copy of
+  the same role names a place the user doesn't work from, gets one
+  "Location in doubt" line in Role Red Flags and stays open. A role is
+  flagged once, so a line the user removes stays removed
+  (`agent_tests/test_location_doubt.py`).
 
 ## Tracker discipline for chat sessions
 - Orient from `tracker_snapshot.md` in the data folder, which is rewritten
@@ -86,3 +91,6 @@ Add one whenever a bug shows a rule the system was quietly assuming.
 - With Notion as the tracker: verify a row with one page fetch before writing
   to it, batch every change to a row into one update, and leave bulk reads to
   the agent.
+- A row whose Role Red Flags has a sentence starting "Location in doubt"
+  stays open and keeps that sentence. Never close a row for it alone; the
+  user checks where the role can be done.
