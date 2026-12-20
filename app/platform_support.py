@@ -1,7 +1,9 @@
 """Small cross-platform helpers for the Job Search Kit (macOS and Windows).
 
 notify()       desktop notification: macOS Notification Center, Windows toast
-               (built-in PowerShell, no extra install). Also appends the alert
+               (built-in PowerShell, no extra install). On a Mac an app named
+               in app.notifier_app posts it instead, with osascript as the
+               fallback when the app is missing or fails. Also appends the alert
                to <data folder>/alerts.jsonl so the tracker can show a banner.
 find_soffice() LibreOffice's command-line converter, used to render a resume
                to PDF and count its pages.
@@ -59,9 +61,38 @@ def record_alert(title, message, data_dir=None):
         pass
 
 
+def notifier_app(platform=None, setting=None):
+    """macOS only: the app named in app.notifier_app, when it is set and
+    installed, else None. Alerts posted through an app carry its icon."""
+    if (platform or sys.platform) != "darwin":
+        return None
+    if setting is None:
+        try:
+            from kit_settings import setting as _S
+            setting = _S("app.notifier_app", default="") or ""
+        except Exception:
+            setting = ""
+    path = os.path.expanduser(setting) if setting else ""
+    return path if path and os.path.isdir(path) else None
+
+
+def notify_via_app(title, message, app, run=subprocess.run):
+    """Post through the user's notifier app (open -n -g <app> --args message
+    title). True when it went; False sends the caller to the built-in way."""
+    try:
+        r = run(["open", "-n", "-g", app, "--args", message, title],
+                capture_output=True, timeout=10, check=False)
+        return r.returncode == 0
+    except Exception:
+        return False
+
+
 def notify(title, message, data_dir=None):
     """Best effort. Never breaks the run."""
     record_alert(title, message, data_dir)
+    app = notifier_app()
+    if app and notify_via_app(title, message, app):
+        return
     try:
         cmd = notify_command(title, message)
         if cmd:

@@ -1003,6 +1003,11 @@ def scoring_properties(result, today=None):
     }
     if result["verdict"]:
         props["Overall Verdict"] = {"select": {"name": result["verdict"]}}
+    if "Uncapped Score" in APP_PROPERTY_IDS:
+        # fit scoring v4.7: the score before the caps orders rows tied at a cap.
+        # Written only when the tracker has the column (the built-in one does;
+        # a Notion tracker gets it once the user adds a Number column so named).
+        props["Uncapped Score"] = {"number": round(result.get("rank_score", result["score"]) / 10, 1)}
     if result["schedule"]:
         props["Schedule Intensity"] = {"select": {"name": result["schedule"]}}
     return props
@@ -2564,6 +2569,136 @@ def forget_kept_text(today, limit=KEPT_TEXT_LIMIT):
     return cleared
 
 
+# ---------------------------------------------------------------------------
+# EXPIRY (optional, agent.EXPIRE_DAYS; off by default)
+# A tracker where nothing leaves unless the user closes it by hand fills up
+# with old Possible fit and Poor fit rows. With EXPIRE_DAYS set, a row still at
+# Interested that the user hasn't marked Applying or Passed is closed
+# EXPIRE_DAYS after it was written (the row's created time), with "Expired
+# <date>" at the front of its Label Reason. The verdict is left as it is.
+# Rows the user is drafting, rows they decided, and rows whose reason they
+# wrote themselves are never touched. Nothing expires in the first
+# EXPIRE_NOTICE_DAYS after the rule is turned on (the day is kept in the data
+# folder), so rows already past the limit get notice first; the digest lists
+# Strong fit and Possible fit rows EXPIRE_SOON_DAYS before they go. A closed
+# row still counts as a tracked posting, so its posting is not written again.
+# To keep a row, the user marks it Applying.
+# ---------------------------------------------------------------------------
+EXPIRE_DAYS = int(os.environ.get("EXPIRE_DAYS", _S("agent.EXPIRE_DAYS", default=0)) or 0)
+EXPIRE_SOON_DAYS = int(_S("agent.EXPIRE_SOON_DAYS", default=3) or 0)
+EXPIRE_NOTICE_DAYS = 7
+EXPIRY_START_FILE = DATA_DIR / "expiry_start.json"
+EXPIRED_LABEL = re.compile(r"^\s*Expired \d{4}-\d{2}-\d{2}")
+_EXPIRED_NOTE = re.compile(r"^\s*Expired \d{4}-\d{2}-\d{2}: .*?bring it back\.\s*")
+
+
+def expiry_start(today, path=None):
+    """The first day the expiry rule was on, kept in the data folder. Written
+    on the first run that sees the rule on; None while it is off."""
+    if not EXPIRE_DAYS:
+        return None
+    path = path or EXPIRY_START_FILE
+    try:
+        return date.fromisoformat(json.loads(path.read_text(encoding="utf-8"))["since"])
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    try:
+        path.write_text(json.dumps({"since": today.isoformat()}), encoding="utf-8")
+    except OSError:
+        pass
+    return today
+
+
+def expiry_date(page, start=None):
+    """The day an undecided row closes: EXPIRE_DAYS after it was written, and
+    never in the first EXPIRE_NOTICE_DAYS after the rule was turned on
+    (`start`). None when the rule is off or the row has no created time."""
+    if not EXPIRE_DAYS:
+        return None
+    try:
+        first = date.fromisoformat((page.get("created_time") or "")[:10])
+    except ValueError:
+        return None
+    due = first + timedelta(days=EXPIRE_DAYS)
+    if start:
+        due = max(due, start + timedelta(days=EXPIRE_NOTICE_DAYS))
+    return due
+
+
+def _undecided(page):
+    """Still at Interested, no Applying or Passed, and no reason of the user's own."""
+    p = page.get("properties", {})
+    if (p.get("Status", {}).get("status") or {}).get("name") != "Interested":
+        return False
+    if _sel(p, "Overall Verdict") in fit_scoring.HUMAN_VERDICTS:
+        return False
+    label = _rt(p, "Label Reason")
+    if label and not MACHINE_LABEL.search(label) and not is_legacy_machine_label(label, _rt(p, "Notes")):
+        return False
+    return True
+
+
+def expire_undecided_rows(today, start=None):
+    """Close undecided rows whose time is up. Returns the number closed. Each
+    closed row is named in the run log, so the user can check that their own
+    rows were left alone."""
+    if not EXPIRE_DAYS:
+        return 0
+    start = start or expiry_start(today)
+    closed = 0
+    for page in query_open_rows():
+        if not _undecided(page):
+            continue
+        due = expiry_date(page, start)
+        if due is None or today < due:
+            continue
+        p = page.get("properties", {})
+        first = (page.get("created_time") or "")[:10]
+        kept = _EXPIRED_NOTE.sub("", _rt(p, "Label Reason") or "")   # a row the user reopened and left
+        note = (f"Expired {today.isoformat()}: no decision in {EXPIRE_DAYS} days (first seen {first}). "
+                "Mark it Applying to bring it back. ")
+        props = {"Status": {"status": {"name": "Closed"}},
+                 "Label Reason": {"rich_text": [{"text": {"content": (note + kept)[:1900]}}]}}
+        if patch_page(page["id"], props):
+            closed += 1
+            logger.info("Expired: %s, %s (first seen %s, %s)", _rt(p, "Company"), _title(p, "Role"),
+                        first, _sel(p, "Overall Verdict") or "no verdict")
+    return closed
+
+
+def expiring_soon_rows(today, within=None, start=None):
+    """Strong fit and Possible fit rows that expire within `within` days:
+    [(company, role, score, due)], the soonest first, then the best score."""
+    if not EXPIRE_DAYS:
+        return []
+    within = EXPIRE_SOON_DAYS if within is None else within
+    start = start or expiry_start(today)
+    out = []
+    for page in query_open_rows():
+        if not _undecided(page):
+            continue
+        p = page.get("properties", {})
+        if _sel(p, "Overall Verdict") not in ("Possible fit", "Strong fit"):
+            continue
+        due = expiry_date(page, start)
+        if due is None or not (today <= due <= today + timedelta(days=within)):
+            continue
+        score = (p.get("Role Fit Score") or {}).get("number")
+        out.append((_rt(p, "Company"), _title(p, "Role"), score if score is not None else "?", due))
+    return sorted(out, key=lambda r: (r[3], -(r[2] if isinstance(r[2], (int, float)) else 0)))
+
+
+def expiring_section(today, start=None):
+    """Digest section for rows about to expire, or None. A decision the user
+    owes, so it belongs in the digest."""
+    rows = expiring_soon_rows(today, start=start)
+    if not rows:
+        return None
+    return "## Expiring soon: mark Applying or Passed\n" + "\n".join(
+        f"- {company}, {role} ({score}/10), expires {due.strftime('%b')} {due.day}"
+        for company, role, score, due in rows)
+
+
 def list_your_call_rows():
     """Open rows at Your call, best score first, for the Sunday digest (v3.3;
     replaces the 48-hour rule and the Watch (no decision) list)."""
@@ -3620,6 +3755,12 @@ def _run(quick=False):
     if closed_reposts:
         print(f"{closed_reposts} reposter copy row(s) closed (the employer's own posting is the target).")
     STATS.extra["closed_reposts"] = closed_reposts
+    with STATS.stage("expire_undecided"):
+        expired = expire_undecided_rows(today)                           # no decision in EXPIRE_DAYS (off by default)
+    if expired:
+        STATS.extra["expired"] = expired
+        print(f"{expired} undecided row(s) expired after {EXPIRE_DAYS} days with no Applying or Passed "
+              "(each is named in agent.log).")
     with STATS.stage("cap_poor_fits"):
         capped_poor = cap_poor_fit_rows(today)                           # a kept Poor fit reads at most MIN_CAP_TWO, Tier C
     STATS.extra["capped_poor"] = capped_poor
@@ -3673,6 +3814,9 @@ def _run(quick=False):
         print(f"{len(ghost_skipped)} posting(s) skipped as likely ghost/evergreen "
               "(see Latest_Agent_Digest.md).")
     extra = []
+    soon = expiring_section(today)   # rows about to expire are a decision the user owes
+    if soon:
+        extra.append(soon)
     if today.weekday() == 6:   # Sunday: every open row still waiting on the user
         waiting = list_your_call_rows()
         if waiting:

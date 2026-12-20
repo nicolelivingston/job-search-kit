@@ -238,14 +238,16 @@ def tracker_rows():
         rows.append({"id": p["id"], **{k: _plain(pr.get(k)) for k in (
             "Role", "Company", "Job Posting", "Status", "Role Fit Score", "Research Tier", "Overall Verdict",
             "Label Reason", "Posted Date", "Base Salary", "Remote Status", "Notes", "Date Applied", "Outcome Type",
-            "Source", "Follow-up Date", "Next Step", "Resume Versions", "Opened", "Posting Health")},
+            "Source", "Follow-up Date", "Next Step", "Resume Versions", "Opened", "Posting Health",
+            "Uncapped Score")},
             "created": p.get("created_time", "")[:10]})
         r = rows[-1]
         r["Job Posting"] = safe_url(r["Job Posting"])
         rel = _plain(pr.get("Company Profile"))
         r["company_id"] = rel[0] if isinstance(rel, list) and rel else ""
         r["is_new"] = _is_new(r)
-    rows.sort(key=lambda r: (r["Status"] not in ("Interested", "Drafting Resume"), -(r["Role Fit Score"] or 0)))
+    rows.sort(key=lambda r: (r["Status"] not in ("Interested", "Drafting Resume"), -(r["Role Fit Score"] or 0),
+                             -(r["Uncapped Score"] or 0)))   # fit scoring v4.7: ties at a cap
     alerts = []
     af = kit_settings.data_dir() / "alerts.jsonl"
     if af.exists():
