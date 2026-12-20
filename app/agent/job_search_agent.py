@@ -377,6 +377,36 @@ def location_rejection_reason(location):
     return reason
 
 
+# The two readings of a location that the location-in-doubt check needs
+# (LOCATION IN DOUBT, below). Some feeds give "Remote - Anywhere" for most of
+# their postings, whatever the posting itself says, so a location like that
+# says nothing about where the role can be done.
+_NO_PLACE_WORDS = frozenset(
+    "remote anywhere worldwide global globally world in the fully work from home distributed virtual".split())
+
+
+def names_no_place(location):
+    """True when a location names no place at all: "Remote", "Remote -
+    Anywhere", "Anywhere in the World". False for an empty one."""
+    words = re.findall(r"[a-z]+", (location or "").lower())
+    return bool(words) and all(w in _NO_PLACE_WORDS for w in words)
+
+
+def names_place_elsewhere(location):
+    """True when a location names a place the user doesn't work from and none
+    of the user's own places: "Remote France", "Canada - Toronto (Remote)" for
+    a user whose places are the US. The place lists are the location check's
+    own (US_LOCATION_KEYWORDS, LOCATION_REJECT_KEYWORDS, NON_US_REGION_KEYWORDS,
+    and PLACE_KEYWORDS), so nothing here assumes where the user lives."""
+    loc = (location or "").strip()
+    if not loc or _names_home(loc):
+        return False
+    return (bool(CANADA_PATTERN.search(loc))
+            or any(p.search(loc) for _kw, p in LOCATION_REJECT_PATTERNS)
+            or any(p.search(loc) for _kw, p in NON_US_REGION_PATTERNS)
+            or _other_place(loc) is not None)
+
+
 def role_type_rejection_reason(title):
     """None if the title is an acceptable role on the user's list, else a reason."""
     for kw, pattern in ROLE_REJECT_PATTERNS:
@@ -1765,6 +1795,8 @@ def save_history(history, today):
                 pruned[key]["id_locs"] = id_locs
             if lw:
                 pruned[key]["last_written"] = lw
+            if entry.get("doubt_flagged"):   # the day a location-in-doubt flag was written (LOCATION IN DOUBT)
+                pruned[key]["doubt_flagged"] = entry["doubt_flagged"]
     POSTING_HISTORY_FILE.write_text(json.dumps(pruned, indent=1, sort_keys=True))
 
 
@@ -1921,7 +1953,8 @@ DIGEST_DAY_FILE = DATA_DIR / "digest_today.json"
 
 
 def write_digest(new_matches, written_count, closed_count, ghost_skipped=(), extra_sections=None,
-                 history=None, today=None, run_kind="full", notes=None, now=None, rescored_strong=None):
+                 history=None, today=None, run_kind="full", notes=None, now=None, rescored_strong=None,
+                 location_doubts=None):
     """Overwrite a small skimmable summary of the day so far. Tier C rows
     (hard-rule fails) are counted but not listed, so digests carry only
     actionable items. Freshest Tier A first, so new postings get seen early.
@@ -1934,7 +1967,11 @@ def write_digest(new_matches, written_count, closed_count, ghost_skipped=(), ext
     rescored_strong: rows already in the tracker that a rescore turned Strong
     fit in this run (RESCORED_STRONG). They get their own section above the
     new matches; before this, rows that turned Strong fit in a rescore were
-    left out and the digest could say "No new Tier A or B matches today"."""
+    left out and the digest could say "No new Tier A or B matches today".
+    location_doubts: rows flagged in this run because another copy of the
+    role names a place the user doesn't work from (flag_location_doubt). The
+    ones that are Strong fit, Possible fit, or Applying get a section below
+    the new matches."""
     today = today or datetime.now().date()
     now = now or datetime.now()
     actionable = [m for m in new_matches if m[1]["tier"] in ("A", "B")]
@@ -1955,8 +1992,10 @@ def write_digest(new_matches, written_count, closed_count, ghost_skipped=(), ext
     except (OSError, ValueError):
         day = {}
     if not isinstance(day, dict) or day.get("date") != today.isoformat():
-        day = {"date": today.isoformat(), "runs": [], "items": {}, "ghost": {}, "extra": [], "notes": [], "rescored": {}}
+        day = {"date": today.isoformat(), "runs": [], "items": {}, "ghost": {}, "extra": [], "notes": [], "rescored": {},
+               "doubt": {}}
     day.setdefault("rescored", {})   # a day file saved by an older version has none
+    day.setdefault("doubt", {})
     day["runs"].append({"time": now.strftime("%H:%M"), "kind": run_kind, "new": len(new_matches),
                         "written": written_count, "closed": closed_count,
                         "ghost": len(ghost_skipped), "skipped_c": skipped_c})
@@ -1969,6 +2008,17 @@ def write_digest(new_matches, written_count, closed_count, ghost_skipped=(), ext
                 f"Strong fit now (was {r['was']}) | {aged}\n  {(r.get('evidence') or '')[:160]}\n  {r.get('url') or ''}")
         day["rescored"][r.get("url") or r.get("page_id") or f"{r['company']}, {r['role']}"] = {
             "line": line, "sort": [age if age is not None else 10_000, -r["score"]]}
+    for r in location_doubts or []:
+        try:
+            if r.get("verdict") not in LOCATION_DOUBT_LISTED:
+                continue   # flagged on the tracker; not worth a line here
+            source = f" ({', '.join(r['sources'])})" if r.get("sources") else ""
+            score = f", {r['score']}/100" if r.get("score") is not None else ""
+            day["doubt"][r.get("url") or r.get("page_id") or f"{r['company']}, {r['role']}"] = (
+                f"- **{r['role']}** at {r['company']} - {r['verdict']}{score} | the copy this row came from names no place; "
+                f"another copy of the role{source} says {_quoted(r['other'])}\n  {r.get('url') or ''}")
+        except Exception as e:   # noqa: BLE001  (one bad row never costs the day its digest)
+            logger.warning(f"digest: a location-in-doubt row was left out ({e})")
     for m in actionable:
         job, result, flag, salary_min = m
         salary = f" | ${salary_min:,.0f}+" if salary_min else " | no range posted"
@@ -1997,6 +2047,8 @@ def write_digest(new_matches, written_count, closed_count, ghost_skipped=(), ext
     turned = sorted(day["rescored"].values(), key=lambda it: it["sort"])
     if turned:
         lines[-2] += f" {len(turned)} row(s) already in the tracker turned Strong fit in a rescore (listed first)."
+    if day["doubt"]:
+        lines[-2] += f" {len(day['doubt'])} open row(s) have a location in doubt (listed below)."
     for n in day["notes"]:
         lines.append(f"**{n}**")
         lines.append("")
@@ -2008,6 +2060,9 @@ def write_digest(new_matches, written_count, closed_count, ghost_skipped=(), ext
     lines += [it["line"] for it in items]
     if not items:
         lines.append("_No new Tier A or B matches today._")
+    if day["doubt"]:
+        lines.append("\n## Location in doubt (another copy of the role names a place you don't work from)")
+        lines += list(day["doubt"].values())
     if day["ghost"]:
         lines.append("\n## Skipped as likely ghost postings (not written to the tracker)")
         lines += list(day["ghost"].values())
@@ -2443,6 +2498,169 @@ def cap_poor_fit_rows(today):
         except Exception as e:   # noqa: BLE001
             logger.warning(f"Poor fit cap pass skipped row {page.get('id')}: {e}")
     return capped
+
+
+# ---------------------------------------------------------------------------
+# LOCATION IN DOUBT
+# The same role is often posted in several places: on the company's own board
+# and on a feed or two, or once per city or country. A copy whose location
+# names no place at all ("Remote - Anywhere") passes the location check and
+# becomes a row, while another copy of the same role names a place the user
+# doesn't work from ("Colombia", "Remote France") and is turned away. Closing
+# the row would be wrong far more often than right, since most roles with a
+# copy turned away for its place are one role posted in several countries,
+# so the row gets a line in Role Red Flags and stays open. Only when both
+# hold: every copy of the role that passed the location check named no place,
+# and another copy names a place the user doesn't work from and none of the
+# user's own places.
+# The line is written with a new row (the main loop), on an open row in the
+# run that turns the other copy away (quick runs too), and by a pass over
+# every open row in the full run. A role is flagged once: its history entry
+# keeps the day ("doubt_flagged"), so a flag the user takes off a row stays
+# off. The digest lists the rows that are Strong fit, Possible fit, or
+# Applying.
+# ---------------------------------------------------------------------------
+LOCATION_DOUBT_MARK = "Location in doubt"
+LOCATION_DOUBT_LISTED = ("Strong fit", "Possible fit", "Applying")
+_COPY_SOURCES = {"wwr": "We Work Remotely", "himalayas": "Himalayas", "workingnomads": "Working Nomads",
+                 "remotive": "Remotive", "remoteok": "RemoteOK", "linkedin": "LinkedIn"}
+
+
+def _copy_source(job_id):
+    """Where a copy came from, by the front of its id."""
+    return _COPY_SOURCES.get((job_id or "").split("-", 1)[0], "the company's own board")
+
+
+def _history_by_role(history):
+    """{(company_key, title as the history spells it): [entries]}. One company
+    can sit under two spellings ("Ledgerly Job Board" and "Ledgerly")."""
+    index = {}
+    for key, entry in (history or {}).items():
+        if not isinstance(entry, dict):
+            continue
+        company, _, title = key.partition("::")
+        index.setdefault((company_key(company), title), []).append(entry)
+    return index
+
+
+def _location_doubt(entries):
+    locations, id_locs = {}, {}
+    for entry in entries:
+        locations.update(entry.get("locations") or {})
+        id_locs.update(entry.get("id_locs") or {})
+    passed = [loc for loc in locations if location_rejection_reason(loc) is None]
+    outside = [loc for loc in locations if loc not in passed and names_place_elsewhere(loc)]
+    if not passed or not outside or not all(names_no_place(loc) for loc in passed):
+        return None
+    return {"own": sorted(passed), "other": sorted(outside),
+            "sources": sorted({_copy_source(i) for i, loc in id_locs.items() if loc in outside})}
+
+
+def location_doubt(history, company, title, index=None):
+    """None, or what is known when a role's location is in doubt: "own" (the
+    locations of the copies that passed the location check, none of which
+    names a place), "other" (the places another copy names that the user
+    doesn't work from), and "sources" (where those copies came from)."""
+    index = index if index is not None else _history_by_role(history)
+    return _location_doubt(index.get((company_key(company), norm_title(title))) or [])
+
+
+def _quoted(locations, most=3):
+    return ", ".join(f'"{loc}"' for loc in locations[:most]) + (
+        f" and {len(locations) - most} more" if len(locations) > most else "")
+
+
+def location_doubt_note(doubt, today):
+    """The sentence for Role Red Flags."""
+    source = f" ({', '.join(doubt['sources'])})" if doubt.get("sources") else ""
+    return (f"{LOCATION_DOUBT_MARK} ({today.isoformat()}): the copy this row came from names no place "
+            f"({_quoted(doubt['own'], 2)}), and another copy of the role{source} says {_quoted(doubt['other'])}. "
+            "Check where the role can be done before applying.")
+
+
+def _doubt_row(page_id, company, role, verdict, score, doubt, url):
+    """One flagged row, as plain data for the log and the digest (kept in memory, never saved)."""
+    return {"page_id": page_id, "company": company, "role": role, "verdict": verdict, "score": score,
+            "own": doubt["own"], "other": doubt["other"], "sources": doubt["sources"], "url": url}
+
+
+def _doubt_summary(rows):
+    return "; ".join(f"{r['company']}, {r['role']} (another copy says {_quoted(r['other'])})" for r in rows)
+
+
+def location_doubt_for(history, job):
+    """location_doubt for a posting in hand: one about to be written, or one
+    just turned away. None when it can't be worked out: the flag is a help,
+    and the run goes on either way."""
+    try:
+        return location_doubt(history, job["company"], job["title"])
+    except Exception as e:   # noqa: BLE001
+        logger.warning(f"Location-in-doubt check failed for {job.get('title')!r} @ {job.get('company')!r}: {e}")
+        return None
+
+
+def mark_location_doubt(history, company, title, day):
+    """Remember that a role was flagged, on every history entry it has. Never raises."""
+    try:
+        for entry in _history_by_role(history).get((company_key(company), norm_title(title)), []):
+            entry["doubt_flagged"] = day
+    except Exception as e:   # noqa: BLE001
+        logger.warning(f"Location-in-doubt mark not kept for {title!r} @ {company!r}: {e}")
+
+
+def flag_location_doubt(history, today, only=None):
+    """Write the red flag on every open row whose location is in doubt and
+    that was not flagged before. only: a set of (company_key, norm_title)
+    roles to look at (a quick run passes the roles it has just turned a copy
+    away for); None looks at every open row (the full run). Only Role Red
+    Flags is written, after whatever the field already holds. Returns the rows
+    flagged in this call. A row it can't read is skipped with a line in the
+    log, and the pass never breaks the run."""
+    flagged = []
+    if not history or (only is not None and not only):
+        return flagged
+    try:
+        rows = query_open_rows()
+        index = _history_by_role(history)
+    except Exception as e:   # noqa: BLE001
+        logger.warning(f"Location-in-doubt pass could not read the open rows or the history: {e}")
+        return flagged
+    for page in rows:
+        try:
+            p = page.get("properties", {})
+            company, role = _rt(p, "Company"), _title(p, "Role")
+            role_key = (company_key(company), norm_title(role))
+            if only is not None and role_key not in only:
+                continue
+            entries = index.get(role_key) or []
+            if not entries or any(e.get("doubt_flagged") for e in entries):
+                continue
+            doubt = _location_doubt(entries)
+            if not doubt:
+                continue
+            existing = _rt(p, "Role Red Flags")
+            if LOCATION_DOUBT_MARK in existing:     # written with the row; remember it and move on
+                for e in entries:
+                    e["doubt_flagged"] = today.isoformat()
+                continue
+            note = location_doubt_note(doubt, today)
+            text = f"{existing[:1900 - len(note) - 1].rstrip()} {note}" if existing.strip() else note
+            if patch_page(page["id"], {"Role Red Flags": {"rich_text": [{"text": {"content": text[:1900]}}]}}):
+                for e in entries:
+                    e["doubt_flagged"] = today.isoformat()
+                score = (p.get("Role Fit Score") or {}).get("number")
+                flagged.append(_doubt_row(page["id"], company, role, _sel(p, "Overall Verdict"),
+                                          None if score is None else round(score * 10), doubt,
+                                          (p.get("Job Posting") or {}).get("url")))
+                logger.info("Location in doubt, flagged: %s, %s: its own copy says %s, another copy says %s (page %s)",
+                            company, role, _quoted(doubt["own"], 2), _quoted(doubt["other"]), page["id"])
+        except Exception as e:   # noqa: BLE001
+            logger.warning(f"Location-in-doubt pass skipped row {(page or {}).get('id')}: {e}")
+    return flagged
+
+
+def _doubts_marked(history):
+    return sum(1 for e in (history or {}).values() if isinstance(e, dict) and e.get("doubt_flagged"))
 
 
 def refresh_open_rows(all_jobs, history, today):
@@ -3581,6 +3799,8 @@ def _run(quick=False):
     seen_company_title = set()
     board_roles = board_postings_by_role(all_jobs)   # see board_copy_of
     board_judged = set()                             # roles whose board posting was judged in this run
+    doubt_roles = set()                              # tracked roles a copy from elsewhere was turned away for
+    doubt_rows = []                                  # ...and the rows flagged in this run (LOCATION IN DOUBT)
     for job in all_jobs:
         # History sees every posting with a title on the list, including ones the location
         # filter rejects: the city-sprayed variants of a remote role are
@@ -3617,6 +3837,12 @@ def _run(quick=False):
             # (first sighting only, so a handful of lines a day).
             (logger.info if key else logger.debug)(
                 "Not written: %r @ %r: %s", job["title"], job["company"], reason)
+            if key and names_place_elsewhere(job.get("location")):
+                role_pair = (company_key(job["company"]), norm_title(job["title"]))
+                # The tracked row may have come from a copy that named no place. The history is
+                # asked first, so the open rows are read only when there is a doubt.
+                if role_pair in TRACKED_TITLE_PAIRS and location_doubt_for(history, job):
+                    doubt_roles.add(role_pair)
             seen.update(ids)
             continue
         _legacy_score, flag, salary_min = score_job(job)
@@ -3666,7 +3892,11 @@ def _run(quick=False):
         company_page_id = job.get("notion_page_id") or get_or_create_company_page(job)
         result = evaluate_job(job, company_page_id, evergreen=evergreen, today=today)
         new_matches.append((job, result, flag, salary_min))
-        if write_to_notion(job, result, flag, salary_min, ghost_note=ghost_note,
+        # This copy names no place and another copy of the role names one the
+        # user doesn't work from: the row is written with the red flag on it.
+        doubt = location_doubt_for(history, job) if key else None
+        flags_note = " ".join(n for n in (ghost_note, location_doubt_note(doubt, today) if doubt else None) if n) or None
+        if write_to_notion(job, result, flag, salary_min, ghost_note=flags_note,
                            evergreen=evergreen, company_page_id=company_page_id,
                            history=history):
             written_count += 1
@@ -3674,6 +3904,12 @@ def _run(quick=False):
             seen.update(ids)
             if key:
                 history.setdefault(key, {"ids": {}, "locations": {}})["last_written"] = today_str
+            if doubt:
+                mark_location_doubt(history, job["company"], job["title"], today_str)
+                doubt_rows.append(_doubt_row(None, job["company"], job["title"], result.get("verdict"),
+                                             result.get("score"), doubt, job.get("url")))
+                logger.info("Location in doubt, flagged on the new row: %r @ %r: this copy says %s, another copy says %s",
+                            job["title"], job["company"], _quoted(doubt["own"], 2), _quoted(doubt["other"]))
         # else: leave unseen so a transient failure (e.g. a timeout) gets
         # retried on the next run instead of the job being silently lost.
 
@@ -3681,6 +3917,9 @@ def _run(quick=False):
                                        "notion_calls": STATS.calls["notion:page_create"] + STATS.calls["notion:page_read"]}
     if _lock_lost():
         return   # a newer run owns the state files and the tracker now
+    if quick and doubt_roles:   # the full run looks at every open row further down
+        with STATS.stage("location_doubt"):
+            doubt_rows += flag_location_doubt(history, today, only=doubt_roles)
     if run_stats.DRY_RUN:
         print("DRY RUN: seen_jobs.json and posting_history.json left untouched.")
     else:
@@ -3702,11 +3941,14 @@ def _run(quick=False):
         except Exception as e:   # noqa: BLE001  (never breaks a run)
             logger.warning(f"company follow queue failed: {e}")
     if quick:
+        if doubt_rows:
+            STATS.extra["location_doubt"] = len(doubt_rows)
+            print(f"{len(doubt_rows)} row(s) flagged, location in doubt: {_doubt_summary(doubt_rows)}.")
         if written_count and not run_stats.DRY_RUN:
             notify("Job agent", f"{written_count} new match(es) in your Applications tracker.")
         if not run_stats.DRY_RUN:   # quick runs add themselves to the day's digest
             write_digest(new_matches, written_count, 0, ghost_skipped, history=history, today=today,
-                         run_kind="quick", notes=top_notes or None)
+                         run_kind="quick", notes=top_notes or None, location_doubts=doubt_rows)
         print("Quick run done (maintenance and snapshot run with the daily full run; the digest covers the day).")
         write_tracker_snapshot()
         print(STATS.summary_line())
@@ -3764,6 +4006,14 @@ def _run(quick=False):
     with STATS.stage("cap_poor_fits"):
         capped_poor = cap_poor_fit_rows(today)                           # a kept Poor fit reads at most MIN_CAP_TWO, Tier C
     STATS.extra["capped_poor"] = capped_poor
+    with STATS.stage("location_doubt"):
+        marked_before = _doubts_marked(history)
+        doubt_rows += flag_location_doubt(history, today)                # another copy names a place the user doesn't work from
+        if _doubts_marked(history) != marked_before and not run_stats.DRY_RUN and not _lock_lost():
+            save_history(history, today)                                 # the pass marks the roles it flagged
+    if doubt_rows:
+        STATS.extra["location_doubt"] = len(doubt_rows)
+        print(f"{len(doubt_rows)} row(s) flagged, location in doubt: {_doubt_summary(doubt_rows)}.")
     if capped_poor:
         print(f"{capped_poor} Poor fit row(s) that read above {fit_scoring.MIN_CAP_TWO / 10} or off Tier C "
               f"set to {fit_scoring.MIN_CAP_TWO / 10}, Tier C (the verdict stands).")
@@ -3839,7 +4089,8 @@ def _run(quick=False):
     else:
         write_digest(new_matches, written_count, closed_count, ghost_skipped,
                      extra_sections=extra or None, history=history, today=today,
-                     notes=top_notes or None, rescored_strong=list(RESCORED_STRONG))
+                     notes=top_notes or None, rescored_strong=list(RESCORED_STRONG),
+                     location_doubts=doubt_rows)
         maybe_refresh_market_snapshot(today, all_jobs)
         send_text_digest(new_matches)
 
